@@ -1,20 +1,4 @@
-//! Search index stored as a whole-index snapshot in a Hypercore.
-//!
-//! The snapshot holds only the feed records. Readers download all of it and build the term index
-//! locally with [`search_core::normalize_terms`], so the core never stores postings, and a reader
-//! always indexes with its own normalizer. This is the baseline backend; see
-//! `hrss/SEARCH_DESIGN.md`.
-//!
-//! # Layout in the core
-//!
-//! ```text
-//! [ data block 0 .. data block n-1 ][ manifest ]
-//!                                     ^ always the last block
-//! ```
-//!
-//! The data blocks are the encoded snapshot cut into [`DATA_BLOCK_SIZE`] pieces. The manifest
-//! says where they start and how many there are. Each update appends a whole new snapshot and
-//! its manifest in one batch, then clears the previous snapshot's blocks.
+#![doc = include_str!("../README.md")]
 
 mod format;
 mod reader;

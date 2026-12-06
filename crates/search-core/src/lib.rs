@@ -1,8 +1,4 @@
-//! Shared pieces of Hypercore-based feed search: the feed record, normalization of terms and
-//! source URLs, and the traits every index backend implements.
-//!
-//! Writers and readers must normalize identically, so normalization lives here rather than in a
-//! backend. Design notes are in `hrss/SEARCH_DESIGN.md`.
+#![doc = include_str!("../README.md")]
 
 mod normalize;
 

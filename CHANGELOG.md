@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+* The workspace README compares the approaches. Each crate's README is its crate docs, with
+  diagrams of its approach and links to its items.
+
 ### Removed
 
 <!-- next-url -->
