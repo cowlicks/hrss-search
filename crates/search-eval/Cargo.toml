@@ -1,0 +1,10 @@
+[package]
+name = "search-eval"
+description = "Harness comparing search index backends by blocks fetched and round trips per query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+unicode-normalization = "0.1.24"
+url = "2.5.4"
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+redundant_lifetimes = "warn"
+unsafe_code = "warn"
+non_local_definitions = "warn"
+
+[workspace.lints.clippy]
+needless_pass_by_value = "warn"
+needless_pass_by_ref_mut = "warn"
+enum_glob_use = "warn"

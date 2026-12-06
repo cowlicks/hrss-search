@@ -1,0 +1,10 @@
+[package]
+name = "search-snapshot"
+description = "Search index stored as a whole-index snapshot in a Hypercore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "search-core"
+description = "Shared types, normalization and index traits for Hypercore-based feed search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicode-normalization.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
