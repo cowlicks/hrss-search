@@ -127,7 +127,8 @@ At about 300 bytes per feed, 10k feeds is about 3 MB (around 47 blocks), and 100
 ## Limitations
 
 - [`SnapshotIndexReader::load`] fetches data blocks sequentially, so loading over a network costs
-  a round trip per block. Fetching them concurrently would make it about two round trips.
+  a round trip per block: `search-eval` measures 46 round trips to open 10k feeds. Fetching them
+  concurrently would make it about two round trips.
 - [`SnapshotIndexReader::load`] uses the length the core already knows. On a replica, that length
   must be up to date before loading, and replication must be driven while it waits for blocks.
 - The writer keeps everything in memory and rewrites everything on each update. That is the

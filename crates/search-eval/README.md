@@ -1,46 +1,108 @@
 # search-eval
 
-Not built yet. This is the plan.
-
 The harness that compares backends. It builds each backend's index from the same corpus, has a
-sparse replica query it, and counts what that costs over the network. The numbers decide which
-backend hrss uses; the workspace README lists the candidates.
+sparse replica read it over a simulated network, and counts what that costs. The numbers decide
+which backend hrss uses; the workspace README lists the candidates.
+
+Run it with `cargo run --release -p search-eval` (feed counts 1k, 10k and 50k), or pass your own:
+`cargo run --release -p search-eval -- 1000 200000`.
 
 ## Setup
 
 ```text
-  corpus (OPML export or Podcast Index dump)
-        |
-        |  FeedRecords
-        v
-  writer core  <---- SearchIndexWriter (one backend at a time)
-        |
-        |  replication, in process, optional injected latency
-        |  counting every block request and every round trip
-        v
-  reader core (sparse: starts with nothing)
-        |
-        +---- SearchIndexReader: a fixed list of queries
+  generate_feeds(n, seed)  ---- FeedRecords ---->  Backend::open_writer + upsert_feeds
+                                                          |
+                                                          v
+                                                     writer core (in memory)
+                                                          |
+                         connected_pair: encrypted in-memory pipe
+                         reader-bound frames delayed by one round trip,
+                         bytes counted in LinkCounters
+                                                          |
+                                                          v
+                                                     reader core (in memory, sparse:
+                                                          |       starts with no blocks)
+                                                          v
+                         Backend::open_reader, then pick_queries(...) one by one
 ```
 
-Both cores live in one process and replicate over an in-memory stream. Nothing is spawned: the
-harness polls the replication futures alongside the query.
+[`measure_backend`] does all of it for one [`Backend`] and returns [`Measurements`]. Each backend
+gets a small [`Backend`] impl saying how to open its writer and reader; the rest goes through the
+`search-core` traits. [`SnapshotBackend`] is the only one so far.
 
-## What it measures, per backend
+Nothing is spawned: the writer's replication, the reader's replication and the measurements are
+three futures polled together in one `tokio::select!`, so both peers keep replicating for the
+whole run, as connected peers would.
 
-| Metric | Why |
+## Counting round trips
+
+[`connected_pair`] delays every frame the reader receives by one round-trip latency, and delivers
+frames to the writer at once. A request and its answer then cost exactly one latency. The
+harness runs on a tokio runtime with a paused clock, where sleeping costs no real time and
+advances the clock exactly, so
+
+```text
+  round trips = elapsed clock time / round-trip latency
+```
+
+Frames stay pipelined: requests sent together are answered together and cost one round trip, so
+this counts *sequential* round trips, which is what a user waits for.
+
+```text
+  reader                         writer
+    | --- request block 0 ---------> |
+    | <-------- block 0 ------------ |   one round trip
+    | --- request block 1 ---------> |
+    | <-------- block 1 ------------ |   another: blocks fetched one after another
+    |                                |
+    | --- request 0, 1, 2 ---------> |
+    | <-------- 0, 1, 2 ------------ |   one round trip: blocks fetched together
+```
+
+## What it measures
+
+A [`Cost`] is blocks fetched (blocks the reader did not hold before and does after), bytes
+received including protocol overhead, and round trips. [`Measurements`] holds one for each step:
+
+```text
+  connect ---> [ open ] ---> [ query ] x N ---> writer adds a feed ---> reader learns the new
+  (not          blocks,       per query,                                length (not measured)
+  measured)     bytes,        each                                             |
+                round trips                                                    v
+                                                                         [ reopen ]
+```
+
+| Field | Step |
 |---|---|
-| Blocks fetched to open the reader | the up-front cost: all of it for the snapshot |
-| Blocks fetched per query | the steady-state cost |
-| Sequential round trips per query | what users feel as latency |
-| Bytes on disk in the core, before and after an update | write amplification |
-| Blocks a reader fetches again after an update | the cost of staying current |
+| [`Measurements::open`] | opening a reader on a replica that knows the length but holds nothing |
+| [`Measurements::per_query`] | each query, in order |
+| [`Measurements::reopen_after_update`] | opening a reader again after the writer added one feed |
 
-Each is reported for corpora of several sizes, so the crossover where the snapshot stops being
-good enough shows up as a curve rather than a guess.
+Connecting and learning a new length are left out: they are the same for every backend, and a
+connected reader is told new lengths without asking. The harness fails, rather than reporting
+numbers, if a query matches nothing or the added feed is not found after the update.
 
-## Open question
+## The corpus
 
-Counting needs a hook in the replication path: either a storage wrapper that counts reads and
-writes on the reader's core, or events from the replicator. The first step is checking what
-`hypercore`'s `event_subscribe` and the replicator already report.
+[`generate_feeds`] makes a deterministic synthetic corpus: words `w<rank>` drawn log-uniformly
+over a 50,000-word vocabulary, which roughly follows Zipf's law as real text does. Titles have 3
+to 6 words, descriptions 20 to 60, and up to 3 tags, about 290 bytes per feed. [`pick_queries`]
+takes the first two title words of random feeds, so every query matches something.
+
+A real corpus (an OPML export or the Podcast Index dump) would give truer term distributions.
+For the snapshot it does not matter: only the total size does.
+
+## Results so far
+
+100 ms round trips, 20 queries:
+
+| Backend | Feeds | Index blocks | Open: blocks | Open: KiB | Open: round trips | Query: blocks | Reopen: blocks | Reopen: round trips |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| snapshot | 1,000 | 6 | 6 | 285 | 6 | 0 | 6 | 6 |
+| snapshot | 10,000 | 46 | 46 | 2,865 | 46 | 0 | 46 | 46 |
+| snapshot | 50,000 | 225 | 225 | 14,337 | 225 | 0 | 225 | 225 |
+
+The snapshot behaves as designed: opening fetches every block, queries are free, and any update
+means fetching everything again. It costs one round trip per block because
+`SnapshotIndexReader::load` fetches blocks one after another; fetching them together would make
+it about two at any size. At 100 ms that is 4.6 s to open 10k feeds today.

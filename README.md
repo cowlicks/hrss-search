@@ -16,7 +16,7 @@ deleted.
 |---|---|
 | `search-core` | Feed record, term and source URL normalization, `SearchIndexWriter` / `SearchIndexReader` |
 | `search-snapshot` | Works. Whole-index snapshot in a core; the baseline |
-| `search-eval` | Stub. Corpus loader and harness that counts block requests |
+| `search-eval` | Works. Synthetic corpus, simulated network; counts blocks, bytes and round trips per step |
 
 Planned: `search-bee` (the traits over `../bee`), then `search-segments` only if the harness
 shows the snapshot becoming impractical.
@@ -149,7 +149,8 @@ Effectively a static B+tree with a fanout in the thousands.
 | Good up to | a few MB | depends on round-trip latency | large |
 
 The lookup numbers for Hyperbee and segments are estimates for 3M entries; measuring them is the
-point of `search-eval`.
+point of `search-eval`. Measured so far, for the snapshot: 10k feeds is 46 blocks (2.8 MB) and,
+as fetched today, 46 sequential round trips to open; see `crates/search-eval/README.md`.
 
 ## Who writes, and forks
 

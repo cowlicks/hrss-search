@@ -29,7 +29,7 @@ pub struct FeedRecord {
 )]
 pub trait SearchIndexWriter {
     /// Error returned by the backend.
-    type Error: std::error::Error;
+    type Error: std::error::Error + Send + Sync + 'static;
 
     /// Adds feeds, replacing any already in the index with the same feed id.
     async fn upsert_feeds(&mut self, feeds: &[FeedRecord]) -> Result<(), Self::Error>;
@@ -42,7 +42,7 @@ pub trait SearchIndexWriter {
 )]
 pub trait SearchIndexReader {
     /// Error returned by the backend.
-    type Error: std::error::Error;
+    type Error: std::error::Error + Send + Sync + 'static;
 
     /// Feeds matching every term of `query_text` after [`normalize_terms`].
     async fn find_feeds_matching_all_terms(

@@ -16,9 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `search-snapshot`: `SnapshotIndexWriter` and `SnapshotIndexReader`. The snapshot is the encoded
   feed records in 64 KiB blocks with a manifest as the last block; each update appends a new
   snapshot and clears the previous one. Feeds with invalid or duplicate source URLs are refused.
+* `search-eval`: `measure_backend` builds a backend's index, replicates it to a sparse reader over
+  an in-memory link that delays and counts traffic, and measures blocks, bytes and round trips to
+  open, per query, and to reopen after an update. A paused clock turns elapsed time into round
+  trips. A binary prints a table for synthetic corpora of several sizes.
 
 ### Changed
 
+* `SearchIndexWriter::Error` and `SearchIndexReader::Error` must be `Send + Sync + 'static`.
 * The workspace README compares the approaches. Each crate's README is its crate docs, with
   diagrams of its approach and links to its items.
 

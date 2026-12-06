@@ -6,5 +6,18 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+anyhow.workspace = true
+futures.workspace = true
+hypercore.workspace = true
+hypercore_handshake.workspace = true
+search-core.workspace = true
+search-snapshot.workspace = true
+# test-util for the paused clock: injected latency costs no real time, and elapsed time divided
+# by the latency counts sequential round trips.
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util", "time"] }
+tokio-util = { workspace = true, features = ["compat"] }
+uint24le_framing.workspace = true
+
 [lints]
 workspace = true

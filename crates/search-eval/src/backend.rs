@@ -1,0 +1,41 @@
+use hypercore::Hypercore;
+use search_core::{SearchIndexReader, SearchIndexWriter};
+use search_snapshot::{SnapshotIndexReader, SnapshotIndexWriter};
+
+/// How the harness opens one backend's writer and reader. Everything else goes through the
+/// `search-core` traits.
+#[expect(
+    async_fn_in_trait,
+    reason = "no tasks are spawned (structured concurrency), so futures need not be Send"
+)]
+pub trait Backend {
+    /// Name shown in reports.
+    const NAME: &'static str;
+    /// The backend's writer.
+    type Writer: SearchIndexWriter;
+    /// The backend's reader.
+    type Reader: SearchIndexReader;
+
+    /// Opens a writer on the curator's core.
+    async fn open_writer(hypercore: Hypercore) -> anyhow::Result<Self::Writer>;
+    /// Opens a reader on a replica whose length is already up to date.
+    async fn open_reader(hypercore: &Hypercore) -> anyhow::Result<Self::Reader>;
+}
+
+/// [`search_snapshot`]: the whole index as one snapshot.
+#[derive(Debug)]
+pub struct SnapshotBackend;
+
+impl Backend for SnapshotBackend {
+    const NAME: &'static str = "snapshot";
+    type Writer = SnapshotIndexWriter;
+    type Reader = SnapshotIndexReader;
+
+    async fn open_writer(hypercore: Hypercore) -> anyhow::Result<Self::Writer> {
+        Ok(SnapshotIndexWriter::open(hypercore).await?)
+    }
+
+    async fn open_reader(hypercore: &Hypercore) -> anyhow::Result<Self::Reader> {
+        Ok(SnapshotIndexReader::load(hypercore).await?)
+    }
+}
