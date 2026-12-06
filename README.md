@@ -10,7 +10,7 @@ deleted.
 | Crate | Status |
 |---|---|
 | `search-core` | Feed record, term and source URL normalization, `SearchIndexWriter` / `SearchIndexReader` |
-| `search-snapshot` | Stub. Whole-index snapshot in a core; the baseline |
+| `search-snapshot` | Whole-index snapshot in a core; the baseline. Stores feed records only; readers download them all and index locally |
 | `search-eval` | Stub. Corpus loader and harness that counts block requests |
 
 Planned: `search-bee` (the traits over `../bee`), then `search-segments` only if the harness

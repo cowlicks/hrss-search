@@ -9,8 +9,20 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+compact-encoding = "2"
+hypercore = "0.17.0-alpha.1"
+search-core = { path = "crates/search-core" }
+thiserror = "2"
+tokio = { version = "1", default-features = false }
 unicode-normalization = "0.1.24"
 url = "2.5.4"
+
+# Patches only take effect in the workspace root, so every crate here shares them.
+[patch.crates-io]
+# Unreleased alpha, developed alongside this workspace.
+hypercore = { path = "../core" }
+# The local protocol, which uses hypercore_handshake 0.7 like the local core above.
+hypercore-protocol = { path = "../protocol" }
 
 [workspace.lints.rust]
 unreachable_pub = "warn"

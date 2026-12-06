@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Workspace from `rust_template`: `search-core` (feed record, term and source URL
   normalization, index traits), and stub `search-snapshot` and `search-eval` crates.
+* `search-snapshot`: `SnapshotIndexWriter` and `SnapshotIndexReader`. The snapshot is the encoded
+  feed records in 64 KiB blocks with a manifest as the last block; each update appends a new
+  snapshot and clears the previous one. Feeds with invalid or duplicate source URLs are refused.
 
 ### Changed
 

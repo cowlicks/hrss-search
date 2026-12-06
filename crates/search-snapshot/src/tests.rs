@@ -1,0 +1,224 @@
+use hypercore::{GetOptions, Hypercore, HypercoreBuilder, Storage};
+use search_core::{FeedRecord, SearchIndexReader, SearchIndexWriter};
+
+use crate::{DATA_BLOCK_SIZE, SnapshotError, SnapshotIndexReader, SnapshotIndexWriter};
+
+async fn memory_hypercore() -> Hypercore {
+    HypercoreBuilder::new(Storage::new_memory().await.unwrap())
+        .build()
+        .await
+        .unwrap()
+}
+
+fn feed(id_byte: u8, title: &str, description: &str, source_url: &str) -> FeedRecord {
+    FeedRecord {
+        feed_id: [id_byte; 32],
+        title: title.to_owned(),
+        description: description.to_owned(),
+        source_url: source_url.to_owned(),
+        tags: Vec::new(),
+    }
+}
+
+fn rust_feed() -> FeedRecord {
+    FeedRecord {
+        tags: vec!["programming".to_owned()],
+        ..feed(
+            1,
+            "Rust in Production",
+            "Interviews with teams shipping Rust",
+            "https://example.com/rust.xml",
+        )
+    }
+}
+
+fn cooking_feed() -> FeedRecord {
+    feed(
+        2,
+        "Weeknight Cooking",
+        "Quick dinners, explained",
+        "https://example.com/cooking.xml",
+    )
+}
+
+fn feed_ids(feeds: &[FeedRecord]) -> Vec<u8> {
+    feeds.iter().map(|feed| feed.feed_id[0]).collect()
+}
+
+#[tokio::test]
+async fn finds_feeds_by_terms_from_title_description_and_tags() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    assert_eq!(reader.feed_count(), 2);
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query);
+    assert_eq!(feed_ids(&find("RUST").await.unwrap()), [1]);
+    assert_eq!(feed_ids(&find("shipping programming").await.unwrap()), [1]);
+    assert_eq!(feed_ids(&find("dinners").await.unwrap()), [2]);
+    assert!(find("rust dinners").await.unwrap().is_empty());
+    assert!(find("unknown").await.unwrap().is_empty());
+    assert!(find(" -- ").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn finds_feeds_by_normalized_source_url() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    let found = reader
+        .find_feed_by_source_url("HTTPS://EXAMPLE.com/rust.xml#top")
+        .await
+        .unwrap();
+    assert_eq!(found, Some(rust_feed()));
+    let not_found = reader
+        .find_feed_by_source_url("https://example.com/other.xml")
+        .await
+        .unwrap();
+    assert_eq!(not_found, None);
+    assert!(matches!(
+        reader.find_feed_by_source_url("not a url").await,
+        Err(SnapshotError::InvalidSourceUrl { .. })
+    ));
+}
+
+#[tokio::test]
+async fn upsert_replaces_a_feed_with_the_same_id() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let renamed = FeedRecord {
+        title: "Ferris Weekly".to_owned(),
+        description: String::new(),
+        tags: Vec::new(),
+        ..rust_feed()
+    };
+    writer.upsert_feeds(&[renamed]).await.unwrap();
+
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    assert_eq!(reader.feed_count(), 1);
+    assert!(
+        reader
+            .find_feeds_matching_all_terms("rust")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let found = reader
+        .find_feeds_matching_all_terms("ferris")
+        .await
+        .unwrap();
+    assert_eq!(feed_ids(&found), [1]);
+}
+
+#[tokio::test]
+async fn reopened_writer_keeps_existing_feeds() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    drop(writer);
+
+    let mut reopened = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    reopened.upsert_feeds(&[cooking_feed()]).await.unwrap();
+
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    assert_eq!(reader.feed_count(), 2);
+}
+
+#[tokio::test]
+async fn invalid_or_duplicate_source_url_writes_nothing() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let length_before = hypercore.info().length;
+
+    let invalid = feed(3, "Bad", "", "not a url");
+    assert!(matches!(
+        writer.upsert_feeds(&[cooking_feed(), invalid]).await,
+        Err(SnapshotError::InvalidSourceUrl { .. })
+    ));
+    let same_source = feed(4, "Mirror", "", "https://EXAMPLE.com/rust.xml");
+    assert!(matches!(
+        writer.upsert_feeds(&[same_source]).await,
+        Err(SnapshotError::DuplicateSourceUrl { .. })
+    ));
+    assert_eq!(hypercore.info().length, length_before);
+
+    // The refused feeds didn't stay in the writer's memory either.
+    writer.upsert_feeds(&[]).await.unwrap();
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    assert_eq!(reader.feed_count(), 1);
+}
+
+#[tokio::test]
+async fn snapshot_spans_several_blocks_and_the_previous_one_is_cleared() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    let long_description = "word ".repeat(1000);
+    let feeds: Vec<FeedRecord> = (0..=200)
+        .map(|id_byte| {
+            feed(
+                id_byte,
+                &format!("Feed {id_byte}"),
+                &long_description,
+                &format!("https://example.com/{id_byte}.xml"),
+            )
+        })
+        .collect();
+    writer.upsert_feeds(&feeds).await.unwrap();
+    let first_snapshot_length = hypercore.info().length;
+    assert!(
+        first_snapshot_length > 2,
+        "{} feeds of over 5 KB should not fit in one {DATA_BLOCK_SIZE} byte block",
+        feeds.len()
+    );
+
+    writer.upsert_feeds(&[]).await.unwrap();
+    let local_only = GetOptions::without_waiting;
+    for block_index in 0..first_snapshot_length {
+        let block = hypercore
+            .get_with_options(block_index, local_only())
+            .await
+            .unwrap();
+        assert!(block.is_none(), "block {block_index} was not cleared");
+    }
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    assert_eq!(reader.feed_count(), feeds.len());
+    let found = reader
+        .find_feeds_matching_all_terms("feed 7")
+        .await
+        .unwrap();
+    assert_eq!(feed_ids(&found), [7]);
+}
+
+#[tokio::test]
+async fn reader_on_an_empty_core_fails() {
+    let hypercore = memory_hypercore().await;
+    assert!(matches!(
+        SnapshotIndexReader::load(&hypercore).await,
+        Err(SnapshotError::EmptyCore)
+    ));
+}
+
+#[tokio::test]
+async fn a_last_block_that_is_not_a_manifest_fails() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    hypercore.append(b"\x05hello").await.unwrap();
+
+    assert!(matches!(
+        SnapshotIndexReader::load(&hypercore).await,
+        Err(SnapshotError::InvalidManifest(_))
+    ));
+    assert!(matches!(
+        SnapshotIndexWriter::open(hypercore).await,
+        Err(SnapshotError::InvalidManifest(_))
+    ));
+}
