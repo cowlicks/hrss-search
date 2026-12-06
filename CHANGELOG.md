@@ -19,10 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `search-eval`: `measure_backend` builds a backend's index, replicates it to a sparse reader over
   an in-memory link that delays and counts traffic, and measures blocks, bytes and round trips to
   open, per query, and to reopen after an update. A paused clock turns elapsed time into round
-  trips. A binary prints a table for synthetic corpora of several sizes.
+  trips. A binary prints a table for synthetic corpora of several sizes. Every step has a
+  timeout, so a stuck replication fails instead of hanging.
 
 ### Changed
 
+* `SnapshotIndexReader::load` downloads the data blocks as one range instead of one at a time:
+  4 round trips to open 10k feeds instead of 46.
 * `SearchIndexWriter::Error` and `SearchIndexReader::Error` must be `Send + Sync + 'static`.
 * The workspace README compares the approaches. Each crate's README is its crate docs, with
   diagrams of its approach and links to its items.

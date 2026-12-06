@@ -88,7 +88,7 @@ whole snapshot:
   get(n) ---> manifest: data is blocks first..n          (fails: EmptyCore, InvalidManifest)
         |
         v
-  get(first) .. get(n - 1) ---> snapshot bytes ---> feeds
+  download(first..n), then get each ---> snapshot bytes ---> feeds
         |
         v
   index in memory:
@@ -115,7 +115,7 @@ answered from memory, with no network at all. To see a newer snapshot, load a ne
 | | Cost |
 |---|---|
 | Blocks to load | 1 + ceil(snapshot size / 64 KiB) |
-| Round trips to load | currently one per block: blocks are fetched one after another |
+| Round trips to load | 1 for the manifest, then 1 per 16 data blocks (`hypercore`'s request window) |
 | Per query | none, in memory |
 | Per update, writer | encode and append the whole snapshot |
 | Per update, reader | download the whole snapshot again |
@@ -126,9 +126,12 @@ At about 300 bytes per feed, 10k feeds is about 3 MB (around 47 blocks), and 100
 
 ## Limitations
 
-- [`SnapshotIndexReader::load`] fetches data blocks sequentially, so loading over a network costs
-  a round trip per block: `search-eval` measures 46 round trips to open 10k feeds. Fetching them
-  concurrently would make it about two round trips.
+- [`SnapshotIndexReader::load`] downloads the data blocks as one range with
+  `Hypercore::download`, so the replicator requests them several at a time. `hypercore` keeps at
+  most 16 requests in flight per peer, so loading costs a round trip per 16 blocks: 4 to open
+  10k feeds, 15 for 50k. JS scales its window from 32 up to 512 with latency; matching it would
+  make this about 2 at any size. (Fetching with concurrent `get`s instead hangs past 32 blocks in
+  `hypercore`; both issues are in `TODO.md`.)
 - [`SnapshotIndexReader::load`] uses the length the core already knows. On a replica, that length
   must be up to date before loading, and replication must be driven while it waits for blocks.
 - The writer keeps everything in memory and rewrites everything on each update. That is the

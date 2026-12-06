@@ -51,3 +51,28 @@ async fn snapshot_reader_fetches_every_block_once_and_queries_fetch_none() {
         measurements.index_block_count
     );
 }
+
+/// More than 32 data blocks: concurrent `get`s of that many blocks hang in `hypercore` (see
+/// `TODO.md`), so this checks the snapshot downloads them as a range, several per round trip.
+#[tokio::test(start_paused = true)]
+async fn snapshot_open_fetches_many_blocks_per_round_trip() {
+    let feeds = generate_feeds(8_000, 1);
+    let queries = pick_queries(&feeds, 1, 2);
+
+    let measurements =
+        measure_backend::<SnapshotBackend>(&feeds, &queries, Duration::from_millis(100))
+            .await
+            .unwrap();
+
+    assert!(measurements.index_block_count > 33);
+    assert_eq!(
+        measurements.open.blocks_fetched,
+        measurements.index_block_count
+    );
+    assert!(
+        measurements.open.round_trips < measurements.index_block_count as f64 / 4.0,
+        "{} round trips for {} blocks",
+        measurements.open.round_trips,
+        measurements.index_block_count
+    );
+}

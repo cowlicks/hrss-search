@@ -87,13 +87,16 @@ pub async fn measure_backend<B: Backend>(
             .context("connecting")?;
 
         let start = probe.start();
-        let reader = B::open_reader(&reader_core).await.context("opening")?;
+        let reader = within_step_timeout("opening", B::open_reader(&reader_core)).await?;
         let open = probe.cost_since(start);
 
         let mut per_query = Vec::with_capacity(queries.len());
         for query in queries {
             let start = probe.start();
-            let found = reader.find_feeds_matching_all_terms(query).await?;
+            let found = within_step_timeout("querying", async {
+                Ok(reader.find_feeds_matching_all_terms(query).await?)
+            })
+            .await?;
             per_query.push(probe.cost_since(start));
             ensure!(!found.is_empty(), "query {query:?} matched nothing");
         }
@@ -112,7 +115,7 @@ pub async fn measure_backend<B: Backend>(
             .await
             .context("updating")?;
         let start = probe.start();
-        let updated_reader = B::open_reader(&reader_core).await.context("reopening")?;
+        let updated_reader = within_step_timeout("reopening", B::open_reader(&reader_core)).await?;
         let reopen_after_update = probe.cost_since(start);
         ensure!(
             updated_reader
@@ -136,6 +139,17 @@ pub async fn measure_backend<B: Backend>(
         result = reader_replication => bail!("the reader's replication ended first: {result:?}"),
         measurements = measuring => measurements,
     }
+}
+
+/// Runs one step, failing if it takes longer than [`STEP_TIMEOUT`] of clock time.
+async fn within_step_timeout<T>(
+    step: &str,
+    future: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::time::timeout(STEP_TIMEOUT, future)
+        .await
+        .with_context(|| format!("{step} took longer than {STEP_TIMEOUT:?}"))?
+        .with_context(|| format!("{step} failed"))
 }
 
 /// Waits until the reader's length grows.

@@ -98,11 +98,17 @@ For the snapshot it does not matter: only the total size does.
 
 | Backend | Feeds | Index blocks | Open: blocks | Open: KiB | Open: round trips | Query: blocks | Reopen: blocks | Reopen: round trips |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| snapshot | 1,000 | 6 | 6 | 285 | 6 | 0 | 6 | 6 |
-| snapshot | 10,000 | 46 | 46 | 2,865 | 46 | 0 | 46 | 46 |
-| snapshot | 50,000 | 225 | 225 | 14,337 | 225 | 0 | 225 | 225 |
+| snapshot | 1,000 | 6 | 6 | 285 | 2 | 0 | 6 | 2 |
+| snapshot | 10,000 | 46 | 46 | 2,870 | 4 | 0 | 46 | 4 |
+| snapshot | 50,000 | 225 | 225 | 14,369 | 15 | 0 | 225 | 15 |
+| snapshot | 200,000 | 899 | 899 | 57,629 | 58 | 0 | 899 | 58 |
 
 The snapshot behaves as designed: opening fetches every block, queries are free, and any update
-means fetching everything again. It costs one round trip per block because
-`SnapshotIndexReader::load` fetches blocks one after another; fetching them together would make
-it about two at any size. At 100 ms that is 4.6 s to open 10k feeds today.
+means fetching everything again. Opening costs one round trip for the manifest and one per 16
+data blocks, `hypercore`'s fixed request window. At 100 ms that is 0.4 s to open 10k feeds and
+5.8 s for 200k.
+
+The harness found two `hypercore` issues on the way (both in `TODO.md`). Before, the snapshot
+fetched blocks one after another, one round trip each: 46 for 10k feeds. Fetching them with
+concurrent `get`s hung once more than 32 were waiting, because each `get` asks through a lossy
+event queue of 32. Downloading the range avoids that.

@@ -101,7 +101,8 @@ fn decode_snapshot(snapshot: &[u8]) -> Result<Vec<FeedRecord>, EncodingError> {
 }
 
 /// Reads the manifest from the core's last block and returns it with the feeds it points at.
-/// Waits for blocks that aren't stored locally, so replication must be driven meanwhile.
+/// Waits for blocks that aren't stored locally, so replication must be driven meanwhile. Data
+/// blocks are downloaded as one range.
 pub(crate) async fn read_latest_snapshot(
     hypercore: &Hypercore,
 ) -> Result<(Manifest, Vec<FeedRecord>), SnapshotError> {
@@ -116,11 +117,16 @@ pub(crate) async fn read_latest_snapshot(
             manifest.first_data_block, manifest.data_block_count
         )));
     }
-    let mut snapshot = Vec::new();
-    for block_index in manifest.first_data_block..manifest_block {
-        snapshot.extend_from_slice(&get_block(hypercore, block_index).await?);
+    // Download the whole range first: the replicator then requests the blocks several at a time,
+    // instead of one round trip per block. The range is kept in the core, so this scales to any
+    // number of blocks (concurrent `get`s don't: see `TODO.md` about the event queue).
+    let data_block_range = manifest.first_data_block..manifest_block;
+    hypercore.download(data_block_range.clone()).done().await?;
+    let mut data_blocks = Vec::new();
+    for block_index in data_block_range {
+        data_blocks.push(get_block(hypercore, block_index).await?);
     }
-    Ok((manifest, decode_snapshot(&snapshot)?))
+    Ok((manifest, decode_snapshot(&data_blocks.concat())?))
 }
 
 async fn get_block(hypercore: &Hypercore, block_index: u64) -> Result<Vec<u8>, SnapshotError> {

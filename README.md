@@ -141,7 +141,7 @@ Effectively a static B+tree with a fanout in the thousands.
 | | Snapshot | Hyperbee | Segments |
 |---|---|---|---|
 | Blocks per lookup | all of them, once | 20 to 60 | about 3 |
-| Round trips per lookup | 1 + data (once) | about 7 | about 2 |
+| Round trips per lookup | 1 + blocks / 16 (once) | about 7 | about 2 |
 | Cost of an update for readers | download everything again | the changed paths | the delta segment |
 | Code to write | done | an adapter over `bee` | a format, a reader, a writer |
 | Needs sparse replication fixed | no | yes | yes |
@@ -149,8 +149,8 @@ Effectively a static B+tree with a fanout in the thousands.
 | Good up to | a few MB | depends on round-trip latency | large |
 
 The lookup numbers for Hyperbee and segments are estimates for 3M entries; measuring them is the
-point of `search-eval`. Measured so far, for the snapshot: 10k feeds is 46 blocks (2.8 MB) and,
-as fetched today, 46 sequential round trips to open; see `crates/search-eval/README.md`.
+point of `search-eval`. Measured so far, for the snapshot: 10k feeds is 46 blocks (2.8 MB) and 4
+round trips to open, 200k feeds 899 blocks (56 MB) and 58; see `crates/search-eval/README.md`.
 
 ## Who writes, and forks
 
