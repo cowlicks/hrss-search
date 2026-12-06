@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use search_eval::{
-    Backend, Cost, Measurements, SnapshotBackend, generate_feeds, measure_backend, pick_queries,
+    Backend, BeeBackend, Measurements, SnapshotBackend, generate_feeds, measure_backend,
+    pick_queries,
 };
 
 const DEFAULT_FEED_COUNTS: [u32; 3] = [1_000, 10_000, 50_000];
@@ -22,18 +23,22 @@ async fn main() -> anyhow::Result<()> {
         Err(error) => anyhow::bail!("feed counts must be numbers: {error}"),
     };
     println!(
-        "Round trips are sequential {}ms round trips. Queries: mean over {QUERY_COUNT}.\n",
+        "Round trips are sequential {}ms round trips. Queries: median and maximum over \
+         {QUERY_COUNT}.\n",
         ROUND_TRIP_LATENCY.as_millis()
     );
     println!(
-        "| backend | feeds | index blocks | open: blocks | open: KiB | open: round trips \
-         | query: blocks | query: round trips | reopen: blocks | reopen: KiB | reopen: round trips |"
+        "| backend | feeds | index blocks | index MiB | open: blocks | open: KiB \
+         | open: round trips | query: results | query: blocks | query: round trips \
+         | query: max round trips | reopen: blocks | reopen: KiB | reopen: round trips \
+         | query after update: blocks | query after update: round trips |"
     );
-    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for feed_count in feed_counts {
         let feeds = generate_feeds(feed_count, CORPUS_SEED);
         let queries = pick_queries(&feeds, QUERY_COUNT, QUERY_SEED);
         print_row(&run::<SnapshotBackend>(&feeds, &queries).await?);
+        print_row(&run::<BeeBackend>(&feeds, &queries).await?);
     }
     Ok(())
 }
@@ -46,23 +51,59 @@ async fn run<B: Backend>(
 }
 
 fn print_row(measurements: &Measurements) {
-    let query_count = measurements.per_query.len() as f64;
-    let mean = |field: fn(&Cost) -> f64| {
-        measurements.per_query.iter().map(field).sum::<f64>() / query_count
-    };
+    let query_round_trips: Vec<f64> = measurements
+        .per_query
+        .iter()
+        .map(|cost| cost.round_trips)
+        .collect();
+    let query_blocks: Vec<f64> = measurements
+        .per_query
+        .iter()
+        .map(|cost| cost.blocks_fetched as f64)
+        .collect();
+    let query_matches: Vec<f64> = measurements
+        .per_query_match_count
+        .iter()
+        .map(|&count| count as f64)
+        .collect();
+    let round_trips_after_update: Vec<f64> = measurements
+        .per_query_after_update
+        .iter()
+        .map(|cost| cost.round_trips)
+        .collect();
+    let blocks_after_update: Vec<f64> = measurements
+        .per_query_after_update
+        .iter()
+        .map(|cost| cost.blocks_fetched as f64)
+        .collect();
     let kib = |bytes: u64| bytes as f64 / 1024.0;
     println!(
-        "| {} | {} | {} | {} | {:.0} | {:.1} | {:.1} | {:.1} | {} | {:.0} | {:.1} |",
+        "| {} | {} | {} | {:.1} | {} | {:.0} | {:.1} | {:.0} | {:.0} | {:.1} | {:.1} | {} | {:.0} | {:.1} | {:.0} | {:.1} |",
         measurements.backend,
         measurements.feed_count,
         measurements.index_block_count,
+        kib(measurements.index_byte_length) / 1024.0,
         measurements.open.blocks_fetched,
         kib(measurements.open.bytes_received),
         measurements.open.round_trips,
-        mean(|cost| cost.blocks_fetched as f64),
-        mean(|cost| cost.round_trips),
+        median(&query_matches),
+        median(&query_blocks),
+        median(&query_round_trips),
+        query_round_trips.iter().copied().fold(0.0, f64::max),
         measurements.reopen_after_update.blocks_fetched,
         kib(measurements.reopen_after_update.bytes_received),
         measurements.reopen_after_update.round_trips,
+        median(&blocks_after_update),
+        median(&round_trips_after_update),
     );
+}
+
+fn median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    match sorted.len() {
+        0 => f64::NAN,
+        length if length % 2 == 1 => sorted[length / 2],
+        length => (sorted[length / 2 - 1] + sorted[length / 2]) / 2.0,
+    }
 }

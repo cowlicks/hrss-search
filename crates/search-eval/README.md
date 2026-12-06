@@ -28,7 +28,7 @@ Run it with `cargo run --release -p search-eval` (feed counts 1k, 10k and 50k), 
 
 [`measure_backend`] does all of it for one [`Backend`] and returns [`Measurements`]. Each backend
 gets a small [`Backend`] impl saying how to open its writer and reader; the rest goes through the
-`search-core` traits. [`SnapshotBackend`] is the only one so far.
+`search-core` traits: [`SnapshotBackend`] and [`BeeBackend`] so far.
 
 Nothing is spawned: the writer's replication, the reader's replication and the measurements are
 three futures polled together in one `tokio::select!`, so both peers keep replicating for the
@@ -70,6 +70,9 @@ received including protocol overhead, and round trips. [`Measurements`] holds on
   measured)     bytes,        each                                             |
                 round trips                                                    v
                                                                          [ reopen ]
+                                                                               |
+                                                                               v
+                                                                  [ same queries again ]
 ```
 
 | Field | Step |
@@ -77,6 +80,14 @@ received including protocol overhead, and round trips. [`Measurements`] holds on
 | [`Measurements::open`] | opening a reader on a replica that knows the length but holds nothing |
 | [`Measurements::per_query`] | each query, in order |
 | [`Measurements::reopen_after_update`] | opening a reader again after the writer added one feed |
+| [`Measurements::per_query_after_update`] | the same queries on the reopened reader |
+
+Each query asks for [`RESULTS_PER_QUERY`] (20) results, a page, so a backend that fetches each
+result over the network only pays for that many. [`Measurements::per_query_match_count`] records
+how many came back.
+
+The last two rows are what staying current costs. A backend that downloads everything pays in
+the reopen; one that reads lazily pays in the queries after it, as its cached blocks go stale.
 
 Connecting and learning a new length are left out: they are the same for every backend, and a
 connected reader is told new lengths without asking. The harness fails, rather than reporting
@@ -87,28 +98,44 @@ numbers, if a query matches nothing or the added feed is not found after the upd
 [`generate_feeds`] makes a deterministic synthetic corpus: words `w<rank>` drawn log-uniformly
 over a 50,000-word vocabulary, which roughly follows Zipf's law as real text does. Titles have 3
 to 6 words, descriptions 20 to 60, and up to 3 tags, about 290 bytes per feed. [`pick_queries`]
-takes the first two title words of random feeds, so every query matches something.
+takes the first two title words of random feeds, so every query matches something. Most
+queries match a few feeds; the few made of the most common words match nearly all of them,
+which is why the table reports medians and maximums rather than means.
 
 A real corpus (an OPML export or the Podcast Index dump) would give truer term distributions.
 For the snapshot it does not matter: only the total size does.
 
 ## Results so far
 
-100 ms round trips, 20 queries:
+100 ms round trips; 20 queries of up to 20 results each; medians, with the maximum in brackets:
 
-| Backend | Feeds | Index blocks | Open: blocks | Open: KiB | Open: round trips | Query: blocks | Reopen: blocks | Reopen: round trips |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| snapshot | 1,000 | 6 | 6 | 285 | 2 | 0 | 6 | 2 |
-| snapshot | 10,000 | 46 | 46 | 2,870 | 4 | 0 | 46 | 4 |
-| snapshot | 50,000 | 225 | 225 | 14,369 | 15 | 0 | 225 | 15 |
-| snapshot | 200,000 | 899 | 899 | 57,629 | 58 | 0 | 899 | 58 |
+| Backend | Feeds | Index | Open | Query | Reopen after update | Query after update |
+|---|---:|---:|---:|---:|---:|---:|
+| snapshot | 1,000 | 6 blocks, 0.3 MiB | 6 blocks, 2 round trips | 0 | 6 blocks, 2 | 0 |
+| bee | 1,000 | 15,430 blocks, 3.3 MiB | 10 blocks, 10 round trips | 34 blocks, 17.5 (34) | 1 block, 1 | 0 |
+| snapshot | 10,000 | 46 blocks, 2.8 MiB | 46 blocks, 4 round trips | 0 | 46 blocks, 4 | 0 |
+| bee | 10,000 | 70,728 blocks, 23.8 MiB | 14 blocks, 14 round trips | 42 blocks, 27 (40) | 1 block, 1 | 0 |
+| snapshot | 50,000 | 225 blocks, 14 MiB | 225 blocks, 15 round trips | 0 | 225 blocks, 15 | 0 |
+| bee | 50,000 | 199,889 blocks, 86.5 MiB | 15 blocks, 15 round trips | 70 blocks, 29 (53) | 1 block, 1 | 0 |
+| snapshot | 200,000 | 899 blocks, 56 MiB | 899 blocks, 58 round trips | 0 | 899 blocks, 58 | 0 |
 
-The snapshot behaves as designed: opening fetches every block, queries are free, and any update
-means fetching everything again. Opening costs one round trip for the manifest and one per 16
-data blocks, `hypercore`'s fixed request window. At 100 ms that is 0.4 s to open 10k feeds and
-5.8 s for 200k.
+**Snapshot**: opening fetches every block, queries are free, and any update means fetching
+everything again. Opening costs one round trip for the manifest and one per 16 data blocks,
+`hypercore`'s fixed request window: 0.4 s to open 10k feeds at 100 ms, 5.8 s for 200k.
+
+**Hyperbee**: opening is one key lookup, and each query is two rounds of lookups (posting lists,
+then records), 2 to 3 s at the median. Staying current is nearly free: after an update, the
+reader fetches only the changed paths. The index is 6 to 12 times bigger than the snapshot, since
+every key written is its own block with the path to it.
+
+**So far**: up to 50k feeds the snapshot wins every query-time measure; Hyperbee wins on the cost
+of staying current, and its per-query latency does not grow with the number of feeds. Where it
+loses is fixed costs: about 15 sequential round trips per lookup (small nodes, keys outside
+them, no prefetch) and no batch put.
 
 The harness found two `hypercore` issues on the way (both in `TODO.md`). Before, the snapshot
 fetched blocks one after another, one round trip each: 46 for 10k feeds. Fetching them with
 concurrent `get`s hung once more than 32 were waiting, because each `get` asks through a lossy
-event queue of 32. Downloading the range avoids that.
+event queue of 32. Downloading the range avoids that. It also showed that returning every match
+does not work for a lazy backend: one query matching 47k feeds took Hyperbee over 6,000 round
+trips, which is why queries now take `max_results`.

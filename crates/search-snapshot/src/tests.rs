@@ -1,5 +1,5 @@
 use hypercore::{GetOptions, Hypercore, HypercoreBuilder, Storage};
-use search_core::{FeedRecord, SearchIndexReader, SearchIndexWriter};
+use search_core::{FeedRecord, FeedValidationError, SearchIndexReader, SearchIndexWriter};
 
 use crate::{DATA_BLOCK_SIZE, SnapshotError, SnapshotIndexReader, SnapshotIndexWriter};
 
@@ -56,7 +56,7 @@ async fn finds_feeds_by_terms_from_title_description_and_tags() {
 
     let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
     assert_eq!(reader.feed_count(), 2);
-    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query);
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
     assert_eq!(feed_ids(&find("RUST").await.unwrap()), [1]);
     assert_eq!(feed_ids(&find("shipping programming").await.unwrap()), [1]);
     assert_eq!(feed_ids(&find("dinners").await.unwrap()), [2]);
@@ -84,7 +84,9 @@ async fn finds_feeds_by_normalized_source_url() {
     assert_eq!(not_found, None);
     assert!(matches!(
         reader.find_feed_by_source_url("not a url").await,
-        Err(SnapshotError::InvalidSourceUrl { .. })
+        Err(SnapshotError::Validation(
+            FeedValidationError::InvalidSourceUrl { .. }
+        ))
     ));
 }
 
@@ -105,13 +107,13 @@ async fn upsert_replaces_a_feed_with_the_same_id() {
     assert_eq!(reader.feed_count(), 1);
     assert!(
         reader
-            .find_feeds_matching_all_terms("rust")
+            .find_feeds_matching_all_terms("rust", usize::MAX)
             .await
             .unwrap()
             .is_empty()
     );
     let found = reader
-        .find_feeds_matching_all_terms("ferris")
+        .find_feeds_matching_all_terms("ferris", usize::MAX)
         .await
         .unwrap();
     assert_eq!(feed_ids(&found), [1]);
@@ -141,12 +143,16 @@ async fn invalid_or_duplicate_source_url_writes_nothing() {
     let invalid = feed(3, "Bad", "", "not a url");
     assert!(matches!(
         writer.upsert_feeds(&[cooking_feed(), invalid]).await,
-        Err(SnapshotError::InvalidSourceUrl { .. })
+        Err(SnapshotError::Validation(
+            FeedValidationError::InvalidSourceUrl { .. }
+        ))
     ));
     let same_source = feed(4, "Mirror", "", "https://EXAMPLE.com/rust.xml");
     assert!(matches!(
         writer.upsert_feeds(&[same_source]).await,
-        Err(SnapshotError::DuplicateSourceUrl { .. })
+        Err(SnapshotError::Validation(
+            FeedValidationError::DuplicateSourceUrl { .. }
+        ))
     ));
     assert_eq!(hypercore.info().length, length_before);
 
@@ -191,7 +197,7 @@ async fn snapshot_spans_several_blocks_and_the_previous_one_is_cleared() {
     let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
     assert_eq!(reader.feed_count(), feeds.len());
     let found = reader
-        .find_feeds_matching_all_terms("feed 7")
+        .find_feeds_matching_all_terms("feed 7", usize::MAX)
         .await
         .unwrap();
     assert_eq!(feed_ids(&found), [7]);
@@ -221,4 +227,33 @@ async fn a_last_block_that_is_not_a_manifest_fails() {
         SnapshotIndexWriter::open(hypercore).await,
         Err(SnapshotError::InvalidManifest(_))
     ));
+}
+
+#[tokio::test]
+async fn returns_at_most_max_results() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    let feeds: Vec<FeedRecord> = (0..10)
+        .map(|id_byte| {
+            feed(
+                id_byte,
+                "Shared title",
+                "",
+                &format!("https://example.com/{id_byte}.xml"),
+            )
+        })
+        .collect();
+    writer.upsert_feeds(&feeds).await.unwrap();
+
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    let found = reader
+        .find_feeds_matching_all_terms("shared", 3)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 3);
+    let none = reader
+        .find_feeds_matching_all_terms("shared", 0)
+        .await
+        .unwrap();
+    assert!(none.is_empty());
 }

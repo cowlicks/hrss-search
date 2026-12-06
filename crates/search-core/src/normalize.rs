@@ -1,6 +1,8 @@
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
+use crate::FeedValidationError;
+
 /// Identifies the behavior of [`normalize_terms`]. An index records the version it was built
 /// with; change this whenever the output of [`normalize_terms`] changes.
 pub const TERM_NORMALIZER_VERSION: &str = "nfkc-lower-v1";
@@ -23,8 +25,13 @@ pub fn normalize_terms(text: &str) -> Vec<String> {
 /// lowercases the scheme and host and drops a default port; this also drops the fragment, which
 /// is never sent to the server. `http` and `https`, and paths with or without a trailing slash,
 /// stay distinct.
-pub fn normalize_source_url(source_url: &str) -> Result<String, url::ParseError> {
-    let mut parsed_url = Url::parse(source_url.trim())?;
+pub fn normalize_source_url(source_url: &str) -> Result<String, FeedValidationError> {
+    let mut parsed_url = Url::parse(source_url.trim()).map_err(|parse_error| {
+        FeedValidationError::InvalidSourceUrl {
+            source_url: source_url.to_owned(),
+            parse_error,
+        }
+    })?;
     parsed_url.set_fragment(None);
     Ok(parsed_url.into())
 }

@@ -26,33 +26,9 @@ pub enum SnapshotError {
     /// A block the snapshot needs was not available.
     #[error("block {0} is missing")]
     MissingBlock(u64),
-    /// A feed's source URL could not be parsed.
-    #[error("invalid source URL {source_url:?}: {parse_error}")]
-    InvalidSourceUrl {
-        /// The URL as given.
-        source_url: String,
-        /// Why it failed to parse.
-        parse_error: url::ParseError,
-    },
-    /// Two feeds were mirrored from the same source; the index allows one feed per source.
-    #[error("source URL {source_url:?} already belongs to another feed")]
-    DuplicateSourceUrl {
-        /// The URL as given for the new feed.
-        source_url: String,
-        /// The feed already using the source URL.
-        existing_feed_id: search_core::FeedId,
-        /// The feed that was refused.
-        new_feed_id: search_core::FeedId,
-    },
-}
-
-fn normalize_source_url_or_error(source_url: &str) -> Result<String, SnapshotError> {
-    search_core::normalize_source_url(source_url).map_err(|parse_error| {
-        SnapshotError::InvalidSourceUrl {
-            source_url: source_url.to_owned(),
-            parse_error,
-        }
-    })
+    /// The writer refused the batch of feeds.
+    #[error(transparent)]
+    Validation(#[from] search_core::FeedValidationError),
 }
 
 #[cfg(test)]

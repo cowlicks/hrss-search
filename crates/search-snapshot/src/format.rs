@@ -2,7 +2,7 @@
 
 use compact_encoding::{CompactEncoding, EncodingError, to_encoded_bytes};
 use hypercore::Hypercore;
-use search_core::{FeedId, FeedRecord};
+use search_core::FeedRecord;
 
 use crate::SnapshotError;
 
@@ -61,13 +61,7 @@ pub(crate) fn encode_snapshot<'a>(
 ) -> Result<Vec<u8>, EncodingError> {
     let mut snapshot = Vec::from(to_encoded_bytes!(feeds.len() as u64));
     for feed in feeds {
-        snapshot.extend_from_slice(&to_encoded_bytes!(
-            feed.feed_id,
-            feed.title,
-            feed.description,
-            feed.source_url,
-            feed.tags
-        ));
+        snapshot.extend_from_slice(&feed.to_encoded_bytes()?);
     }
     Ok(snapshot)
 }
@@ -77,19 +71,9 @@ fn decode_snapshot(snapshot: &[u8]) -> Result<Vec<FeedRecord>, EncodingError> {
     // Don't trust the count for preallocation: a bad count would allocate before failing.
     let mut feeds = Vec::new();
     for _ in 0..feed_count {
-        let (feed_id, after) = FeedId::decode(rest)?;
-        let (title, after) = String::decode(after)?;
-        let (description, after) = String::decode(after)?;
-        let (source_url, after) = String::decode(after)?;
-        let (tags, after) = Vec::<String>::decode(after)?;
+        let (feed, after) = FeedRecord::decode(rest)?;
         rest = after;
-        feeds.push(FeedRecord {
-            feed_id,
-            title,
-            description,
-            source_url,
-            tags,
-        });
+        feeds.push(feed);
     }
     if !rest.is_empty() {
         return Err(EncodingError::invalid_data(&format!(

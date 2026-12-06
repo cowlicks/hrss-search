@@ -11,7 +11,6 @@ compact-encoding.workspace = true
 hypercore.workspace = true
 search-core.workspace = true
 thiserror.workspace = true
-url.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

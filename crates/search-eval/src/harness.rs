@@ -16,6 +16,9 @@ use crate::{
 /// replication is stuck, in which case the step fails instead of hanging.
 const STEP_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Most results a query asks for: one page, as a search screen would show.
+pub const RESULTS_PER_QUERY: usize = 20;
+
 /// What one step cost the reader.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cost {
@@ -36,13 +39,21 @@ pub struct Measurements {
     pub feed_count: usize,
     /// Length of the index core after the initial write.
     pub index_block_count: u64,
+    /// Bytes of block data in the index core after the initial write.
+    pub index_byte_length: u64,
     /// Opening a reader on a replica that knows the length but holds no blocks.
     pub open: Cost,
     /// Each query, in order.
     pub per_query: Vec<Cost>,
+    /// How many feeds each query returned, in order, at most [`RESULTS_PER_QUERY`]. Backends
+    /// that fetch each result's record pay for every one.
+    pub per_query_match_count: Vec<usize>,
     /// After the writer adds one feed and the reader has learned the new length: opening a new
     /// reader. Learning the length is left out, since a connected reader is told it.
     pub reopen_after_update: Cost,
+    /// The same queries again on the reopened reader, in order: what staying current costs a
+    /// backend that reads the index lazily, as cached blocks go stale.
+    pub per_query_after_update: Vec<Cost>,
 }
 
 /// Measures backend `B` on `feeds`, running `queries` against it.
@@ -62,6 +73,7 @@ pub async fn measure_backend<B: Backend>(
     let mut writer = B::open_writer(writer_core.clone()).await?;
     writer.upsert_feeds(feeds).await?;
     let index_block_count = writer_core.info().length;
+    let index_byte_length = writer_core.info().byte_length;
 
     let reader_core = HypercoreBuilder::new(Storage::new_memory().await?)
         .key_pair(PartialKeypair {
@@ -90,16 +102,7 @@ pub async fn measure_backend<B: Backend>(
         let reader = within_step_timeout("opening", B::open_reader(&reader_core)).await?;
         let open = probe.cost_since(start);
 
-        let mut per_query = Vec::with_capacity(queries.len());
-        for query in queries {
-            let start = probe.start();
-            let found = within_step_timeout("querying", async {
-                Ok(reader.find_feeds_matching_all_terms(query).await?)
-            })
-            .await?;
-            per_query.push(probe.cost_since(start));
-            ensure!(!found.is_empty(), "query {query:?} matched nothing");
-        }
+        let (per_query, per_query_match_count) = run_queries(&reader, queries, &probe).await?;
 
         let added_feed = FeedRecord {
             feed_id: [0xff; 32],
@@ -117,6 +120,7 @@ pub async fn measure_backend<B: Backend>(
         let start = probe.start();
         let updated_reader = within_step_timeout("reopening", B::open_reader(&reader_core)).await?;
         let reopen_after_update = probe.cost_since(start);
+        let (per_query_after_update, _) = run_queries(&updated_reader, queries, &probe).await?;
         ensure!(
             updated_reader
                 .find_feed_by_source_url(&added_feed.source_url)
@@ -129,9 +133,12 @@ pub async fn measure_backend<B: Backend>(
             backend: B::NAME,
             feed_count: feeds.len(),
             index_block_count,
+            index_byte_length,
             open,
             per_query,
+            per_query_match_count,
             reopen_after_update,
+            per_query_after_update,
         })
     };
     tokio::select! {
@@ -139,6 +146,30 @@ pub async fn measure_backend<B: Backend>(
         result = reader_replication => bail!("the reader's replication ended first: {result:?}"),
         measurements = measuring => measurements,
     }
+}
+
+/// Runs each query in turn, returning what each cost and how many feeds it returned. Every
+/// query must return at least one feed.
+async fn run_queries(
+    reader: &impl SearchIndexReader,
+    queries: &[String],
+    probe: &Probe<'_>,
+) -> anyhow::Result<(Vec<Cost>, Vec<usize>)> {
+    let mut per_query = Vec::with_capacity(queries.len());
+    let mut per_query_match_count = Vec::with_capacity(queries.len());
+    for query in queries {
+        let start = probe.start();
+        let found = within_step_timeout("querying", async {
+            Ok(reader
+                .find_feeds_matching_all_terms(query, RESULTS_PER_QUERY)
+                .await?)
+        })
+        .await?;
+        per_query.push(probe.cost_since(start));
+        ensure!(!found.is_empty(), "query {query:?} matched nothing");
+        per_query_match_count.push(found.len());
+    }
+    Ok((per_query, per_query_match_count))
 }
 
 /// Runs one step, failing if it takes longer than [`STEP_TIMEOUT`] of clock time.

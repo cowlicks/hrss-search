@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use hypercore::Hypercore;
-use search_core::{FeedId, FeedRecord, SearchIndexWriter};
+use search_core::{
+    FeedId, FeedRecord, FeedValidationError, SearchIndexWriter, normalize_source_url,
+};
 
 use crate::{
     SnapshotError,
     format::{DATA_BLOCK_SIZE, Manifest, encode_snapshot, read_latest_snapshot},
-    normalize_source_url_or_error,
 };
 
 /// Writes the index as a whole-index snapshot to a Hypercore the curator owns.
@@ -75,15 +76,16 @@ impl SearchIndexWriter for SnapshotIndexWriter {
         }
         let mut feed_id_by_normalized_source_url = HashMap::new();
         for feed in updated_feeds_by_id.values() {
-            let normalized_source_url = normalize_source_url_or_error(&feed.source_url)?;
+            let normalized_source_url = normalize_source_url(&feed.source_url)?;
             if let Some(existing_feed_id) =
                 feed_id_by_normalized_source_url.insert(normalized_source_url, feed.feed_id)
             {
-                return Err(SnapshotError::DuplicateSourceUrl {
+                return Err(FeedValidationError::DuplicateSourceUrl {
                     source_url: feed.source_url.clone(),
                     existing_feed_id,
                     new_feed_id: feed.feed_id,
-                });
+                }
+                .into());
             }
         }
         self.feeds_by_id = updated_feeds_by_id;

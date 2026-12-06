@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+thiserror.workspace = true
+compact-encoding.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
 

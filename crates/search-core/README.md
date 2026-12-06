@@ -35,7 +35,9 @@ A [`FeedRecord`] is what the index knows about one feed:
   +-------------+------------------------------------------+-----------------------+
 ```
 
-[`FeedId`] is the key a reader follows once it has found the feed.
+[`FeedId`] is the key a reader follows once it has found the feed. A [`FeedRecord`] has a compact
+encoding (`compact_encoding::CompactEncoding`: the fields in the order above), shared by every
+backend that stores records.
 
 ## Normalization
 
@@ -83,7 +85,7 @@ duplicate mirror through, which a curator can fix.
   curator                                      reader
   -------                                      ------
   SearchIndexWriter                            SearchIndexReader
-    upsert_feeds(&[FeedRecord])                  find_feeds_matching_all_terms("rust podcast")
+    upsert_feeds(&[FeedRecord])                  find_feeds_matching_all_terms("rust podcast", 20)
         |                                        find_feed_by_source_url("https://...")
         v                                               ^
      backend writes to the index core  ---- replication ----+
@@ -93,10 +95,16 @@ duplicate mirror through, which a curator can fix.
   the curator writes.
 - [`SearchIndexReader::find_feeds_matching_all_terms`] takes raw query text and normalizes it
   itself with [`normalize_terms`], so callers cannot get normalization wrong. A feed matches if
-  every query term appears in its title, description or tags. A query with no terms matches
-  nothing.
+  every query term appears in its title, description or tags: its
+  [`FeedRecord::indexed_terms`]. It returns at most `max_results` feeds, so a backend that fetches
+  each result over the network only pays for one page. Which matches come first is up to the
+  backend; there is no ranking yet. A query with no terms matches nothing.
 - [`SearchIndexReader::find_feed_by_source_url`] takes a raw URL and compares it after
   [`normalize_source_url`].
 
-Each backend has its own `Error` type. The traits use `async fn` without a `Send` bound: under
+A writer refuses a batch with an unparseable or shared source URL, with a
+[`FeedValidationError`]; every backend wraps it in its own `Error` type. Errors are
+`Send + Sync + 'static`, so generic code can use `?` on them.
+
+The traits use `async fn` without a `Send` bound: under
 structured concurrency nothing is spawned, so the futures never cross threads.

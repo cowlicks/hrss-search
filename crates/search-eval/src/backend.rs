@@ -1,4 +1,5 @@
 use hypercore::Hypercore;
+use search_bee::{BeeIndexReader, BeeIndexWriter};
 use search_core::{SearchIndexReader, SearchIndexWriter};
 use search_snapshot::{SnapshotIndexReader, SnapshotIndexWriter};
 
@@ -37,5 +38,23 @@ impl Backend for SnapshotBackend {
 
     async fn open_reader(hypercore: &Hypercore) -> anyhow::Result<Self::Reader> {
         Ok(SnapshotIndexReader::load(hypercore).await?)
+    }
+}
+
+/// [`search_bee`]: an inverted index in a Hyperbee.
+#[derive(Debug)]
+pub struct BeeBackend;
+
+impl Backend for BeeBackend {
+    const NAME: &'static str = "bee";
+    type Writer = BeeIndexWriter;
+    type Reader = BeeIndexReader;
+
+    async fn open_writer(hypercore: Hypercore) -> anyhow::Result<Self::Writer> {
+        Ok(BeeIndexWriter::open(hypercore).await?)
+    }
+
+    async fn open_reader(hypercore: &Hypercore) -> anyhow::Result<Self::Reader> {
+        Ok(BeeIndexReader::open(hypercore).await?)
     }
 }

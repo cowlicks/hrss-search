@@ -22,7 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trips. A binary prints a table for synthetic corpora of several sizes. Every step has a
   timeout, so a stuck replication fails instead of hanging.
 
+* `search-bee`: `BeeIndexWriter` and `BeeIndexReader`, an inverted index in a Hyperbee: one key
+  per term with its posting list of `u32` doc ids, a key per feed record, and keys from feed id
+  and source URL to doc id. Records the term normalizer and refuses indexes built with another.
+* `search-eval`: `BeeBackend`; the table reports index size, median and maximum query costs, and
+  the same queries again after an update.
+* `search-core`: `FeedRecord::indexed_terms`, a compact encoding of `FeedRecord`, and
+  `FeedValidationError`, shared by every backend.
+
 ### Changed
+
+* `SearchIndexReader::find_feeds_matching_all_terms` takes `max_results`: a lazy backend fetches
+  every result's record, and one query matching 47k feeds took Hyperbee over 6,000 round trips.
+* `normalize_source_url` returns `FeedValidationError`. `SnapshotError`'s source URL variants are
+  replaced by `SnapshotError::Validation`.
 
 * `SnapshotIndexReader::load` downloads the data blocks as one range instead of one at a time:
   4 round trips to open 10k feeds instead of 46.

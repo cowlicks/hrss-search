@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use hypercore::Hypercore;
-use search_core::{FeedRecord, SearchIndexReader, normalize_terms};
+use search_core::{FeedRecord, SearchIndexReader, normalize_source_url, normalize_terms};
 
-use crate::{SnapshotError, format::read_latest_snapshot, normalize_source_url_or_error};
+use crate::{SnapshotError, format::read_latest_snapshot};
 
 /// Searches a snapshot downloaded in full when the reader is loaded.
 ///
@@ -27,19 +27,14 @@ impl SnapshotIndexReader {
         let mut feed_indexes_by_term: HashMap<String, Vec<usize>> = HashMap::new();
         let mut feed_index_by_normalized_source_url = HashMap::new();
         for (feed_index, feed) in feeds.iter().enumerate() {
-            let feed_terms: BTreeSet<String> = [&feed.title, &feed.description]
-                .into_iter()
-                .chain(&feed.tags)
-                .flat_map(|text| normalize_terms(text))
-                .collect();
-            for term in feed_terms {
+            for term in feed.indexed_terms() {
                 feed_indexes_by_term
                     .entry(term)
                     .or_default()
                     .push(feed_index);
             }
             feed_index_by_normalized_source_url
-                .insert(normalize_source_url_or_error(&feed.source_url)?, feed_index);
+                .insert(normalize_source_url(&feed.source_url)?, feed_index);
         }
         Ok(Self {
             feeds,
@@ -57,10 +52,11 @@ impl SnapshotIndexReader {
 impl SearchIndexReader for SnapshotIndexReader {
     type Error = SnapshotError;
 
-    /// A query with no terms matches nothing.
+    /// A query with no terms matches nothing. Matches come in feed id order.
     async fn find_feeds_matching_all_terms(
         &self,
         query_text: &str,
+        max_results: usize,
     ) -> Result<Vec<FeedRecord>, SnapshotError> {
         let query_terms: BTreeSet<String> = normalize_terms(query_text).into_iter().collect();
         let mut posting_lists = Vec::with_capacity(query_terms.len());
@@ -81,6 +77,7 @@ impl SearchIndexReader for SnapshotIndexReader {
                     .iter()
                     .all(|posting_list| posting_list.binary_search(feed_index).is_ok())
             })
+            .take(max_results)
             .map(|&feed_index| self.feeds[feed_index].clone())
             .collect())
     }
@@ -91,7 +88,7 @@ impl SearchIndexReader for SnapshotIndexReader {
     ) -> Result<Option<FeedRecord>, SnapshotError> {
         Ok(self
             .feed_index_by_normalized_source_url
-            .get(&normalize_source_url_or_error(source_url)?)
+            .get(&normalize_source_url(source_url)?)
             .map(|&feed_index| self.feeds[feed_index].clone()))
     }
 }

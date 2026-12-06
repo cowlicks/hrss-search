@@ -16,10 +16,11 @@ deleted.
 |---|---|
 | `search-core` | Feed record, term and source URL normalization, `SearchIndexWriter` / `SearchIndexReader` |
 | `search-snapshot` | Works. Whole-index snapshot in a core; the baseline |
+| `search-bee` | Works. Inverted index in a Hyperbee: one key per term, posting list as the value |
 | `search-eval` | Works. Synthetic corpus, simulated network; counts blocks, bytes and round trips per step |
 
-Planned: `search-bee` (the traits over `../bee`), then `search-segments` only if the harness
-shows the snapshot becoming impractical.
+Planned: `search-segments` only if the harness shows both the snapshot and Hyperbee falling
+short.
 
 ## The problem
 
@@ -77,10 +78,11 @@ normalizer.
 - **Bad**: every update means every reader downloads everything again. Fine for a few MB,
   painful at tens of MB.
 
-### 2. Hyperbee (`search-bee`, planned)
+### 2. Hyperbee (`search-bee`)
 
-A B-tree in a core (the `bee` crate), keyed `term/<term>/<feed-id>`. A term search is a prefix
-range scan.
+A B-tree in a core (the `bee` crate). As built, there is one key per term, `t/<term>`, with the
+whole posting list of `u32` doc ids as its value, plus a key per feed record. A term search is
+one key lookup per term, then one per result.
 
 ```text
              [ node: 8 keys max ]                each key's bytes live in another block,
@@ -90,14 +92,16 @@ range scan.
    [leaf][leaf]               [leaf][leaf]
 ```
 
-- **Lookup cost**: one node per level, plus the key blocks needed to binary-search it. For 3M
-  entries, about 7 sequential round trips and 20 to 60 blocks.
-- **Update cost**: each `put` appends a block that rewrites the path from the root. Fine for a few
-  keys, heavy for bulk rebuilds.
-- **Good**: already written; incremental single-key updates; only the needed blocks are fetched;
-  prefix scans give autocomplete.
-- **Bad**: small fanout and out-of-node keys make sparse lookups slow at scale. Depends on sparse
-  `traverse` working (see the sparse want/unwant gap in `../TODO.md`).
+- **Lookup cost**: one node per level, plus the key blocks needed to binary-search it. Measured:
+  about 15 sequential round trips per key at 10k to 50k feeds, so a query (term lookups, then
+  record lookups) takes 27 to 29 at the median.
+- **Update cost**: each `put` appends a block that rewrites the path from the root. Readers then
+  fetch only the changed paths: after adding a feed, the same queries fetched nothing new.
+- **Good**: already written; incremental updates; only the needed blocks are fetched; query
+  latency does not grow with the number of feeds.
+- **Bad**: small fanout, keys outside nodes and no prefetch make every lookup slow; no batch put,
+  so writes are not atomic and every key is its own block, making the index 6 to 12 times the
+  snapshot's size.
 
 ### 3. Immutable segments (`search-segments`, if needed)
 
@@ -140,17 +144,18 @@ Effectively a static B+tree with a fanout in the thousands.
 
 | | Snapshot | Hyperbee | Segments |
 |---|---|---|---|
-| Blocks per lookup | all of them, once | 20 to 60 | about 3 |
-| Round trips per lookup | 1 + blocks / 16 (once) | about 7 | about 2 |
+| Blocks per lookup | all of them, once | about 15 per key; 42 per query at 10k (measured) | about 3 |
+| Round trips per lookup | 1 + blocks / 16, once (measured) | about 15 per key; 27 per query at 10k (measured) | about 2 |
 | Cost of an update for readers | download everything again | the changed paths | the delta segment |
-| Code to write | done | an adapter over `bee` | a format, a reader, a writer |
-| Needs sparse replication fixed | no | yes | yes |
+| Index size, 10k feeds | 2.8 MiB (measured) | 23.8 MiB (measured) | about the snapshot's |
+| Code to write | done | done | a format, a reader, a writer |
 | Fuzzy / ranked search | yes, in memory | prefix only | prefix only (FST: fuzzy) |
 | Good up to | a few MB | depends on round-trip latency | large |
 
-The lookup numbers for Hyperbee and segments are estimates for 3M entries; measuring them is the
-point of `search-eval`. Measured so far, for the snapshot: 10k feeds is 46 blocks (2.8 MB) and 4
-round trips to open, 200k feeds 899 blocks (56 MB) and 58; see `crates/search-eval/README.md`.
+The segment numbers are estimates. Measured so far: the snapshot opens 10k feeds in 4 round trips
+and 200k in 58, then answers queries from memory; Hyperbee answers a query in about 27 round
+trips at the median at any size but keeps readers current almost for free. See
+`crates/search-eval/README.md` for the full table.
 
 ## Who writes, and forks
 

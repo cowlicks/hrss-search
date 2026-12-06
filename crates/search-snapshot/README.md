@@ -73,8 +73,9 @@ whole snapshot:
 - The previous snapshot is cleared locally, since readers only ever need the latest. Indexes stay
   stable: block numbers never move, the old ones just hold no data.
 - Before writing anything, the whole batch is checked. A source URL that does not parse gives
-  [`SnapshotError::InvalidSourceUrl`]. Two feeds with the same normalized source URL give
-  [`SnapshotError::DuplicateSourceUrl`]: this is where the "already mirrored?" rule is enforced.
+  [`FeedValidationError::InvalidSourceUrl`](search_core::FeedValidationError::InvalidSourceUrl).
+  Two feeds with the same normalized source URL give
+  [`FeedValidationError::DuplicateSourceUrl`](search_core::FeedValidationError::DuplicateSourceUrl): this is where the "already mirrored?" rule is enforced.
   Either way nothing is appended and the writer's memory is unchanged.
 
 ## Reading
