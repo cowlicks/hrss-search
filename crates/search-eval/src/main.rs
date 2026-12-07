@@ -30,10 +30,13 @@ async fn main() -> anyhow::Result<()> {
     println!(
         "| backend | feeds | index blocks | index MiB | open: blocks | open: KiB \
          | open: round trips | query: results | query: blocks | query: round trips \
-         | query: max round trips | reopen: blocks | reopen: KiB | reopen: round trips \
+         | query: max round trips | update: blocks appended | update: KiB appended \
+         | reopen: blocks | reopen: KiB | reopen: round trips \
          | query after update: blocks | query after update: round trips |"
     );
-    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    println!(
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    );
     for feed_count in feed_counts {
         let feeds = generate_feeds(feed_count, CORPUS_SEED);
         let queries = pick_queries(&feeds, QUERY_COUNT, QUERY_SEED);
@@ -79,7 +82,7 @@ fn print_row(measurements: &Measurements) {
         .collect();
     let kib = |bytes: u64| bytes as f64 / 1024.0;
     println!(
-        "| {} | {} | {} | {:.1} | {} | {:.0} | {:.1} | {:.0} | {:.0} | {:.1} | {:.1} | {} | {:.0} | {:.1} | {:.0} | {:.1} |",
+        "| {} | {} | {} | {:.1} | {} | {:.0} | {:.1} | {:.0} | {:.0} | {:.1} | {:.1} | {} | {:.0} | {} | {:.0} | {:.1} | {:.0} | {:.1} |",
         measurements.backend,
         measurements.feed_count,
         measurements.index_block_count,
@@ -91,6 +94,8 @@ fn print_row(measurements: &Measurements) {
         median(&query_blocks),
         median(&query_round_trips),
         query_round_trips.iter().copied().fold(0.0, f64::max),
+        measurements.update_appended_block_count,
+        kib(measurements.update_appended_byte_length),
         measurements.reopen_after_update.blocks_fetched,
         kib(measurements.reopen_after_update.bytes_received),
         measurements.reopen_after_update.round_trips,

@@ -3,8 +3,8 @@ use hypercore::{GetOptions, Hypercore, HypercoreBuilder, Storage};
 use search_core::{FeedRecord, FeedValidationError, SearchIndexReader, SearchIndexWriter};
 
 use crate::{
-    SegmentIndexError, SegmentIndexReader, SegmentIndexWriter, TARGET_BLOCK_SIZE,
-    format::MANIFEST_FORMAT,
+    MAX_LIVE_SEGMENTS, SegmentIndexError, SegmentIndexReader, SegmentIndexWriter,
+    TARGET_BLOCK_SIZE, manifest::MANIFEST_FORMAT,
 };
 
 async fn memory_hypercore() -> Hypercore {
@@ -203,7 +203,7 @@ async fn invalid_or_duplicate_source_url_writes_nothing() {
     assert_eq!(hypercore.info().length, length_before);
 
     // The refused feeds didn't stay in the writer's memory either.
-    writer.upsert_feeds(&[]).await.unwrap();
+    writer.merge_segments().await.unwrap();
     let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
     let cooking = reader
         .find_feeds_matching_all_terms("cooking", usize::MAX)
@@ -220,7 +220,8 @@ async fn keys_are_found_in_every_block_of_every_section() {
     writer.upsert_feeds(&feeds).await.unwrap();
 
     let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
-    let directory = &reader.directory;
+    assert_eq!(reader.manifest.segments.len(), 1);
+    let directory = &reader.manifest.segments[0].directory;
     assert!(
         directory.first_doc_id_per_record_block.len() > 1
             && directory.first_term_per_posting_block.len() > 1
@@ -248,14 +249,56 @@ async fn keys_are_found_in_every_block_of_every_section() {
 }
 
 #[tokio::test]
-async fn the_previous_segment_is_cleared() {
+async fn an_update_appends_a_delta_segment_and_keeps_the_older_one() {
     let hypercore = memory_hypercore().await;
     let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
     writer.upsert_feeds(&many_feeds()).await.unwrap();
-    let first_segment_length = hypercore.info().length;
+    let first_manifest_block = hypercore.info().length - 1;
 
-    writer.upsert_feeds(&[]).await.unwrap();
-    for block_index in 0..first_segment_length {
+    writer.upsert_feeds(&[cooking_feed()]).await.unwrap();
+    let held_locally = |block_index| {
+        let hypercore = hypercore.clone();
+        async move {
+            hypercore
+                .get_with_options(block_index, GetOptions::without_waiting())
+                .await
+                .unwrap()
+                .is_some()
+        }
+    };
+    for block_index in 0..first_manifest_block {
+        assert!(
+            held_locally(block_index).await,
+            "block {block_index} was cleared"
+        );
+    }
+    assert!(
+        !held_locally(first_manifest_block).await,
+        "the old manifest was not cleared"
+    );
+
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(reader.manifest.segments.len(), 2);
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert_eq!(feed_ids(&find("unique7").await.unwrap()), [7]);
+    assert_eq!(feed_ids(&find("dinners").await.unwrap()), [2]);
+    let by_source = reader
+        .find_feed_by_source_url(&cooking_feed().source_url)
+        .await
+        .unwrap();
+    assert_eq!(by_source, Some(cooking_feed()));
+}
+
+#[tokio::test]
+async fn merging_clears_everything_before_the_merged_segment() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&many_feeds()).await.unwrap();
+    writer.upsert_feeds(&[cooking_feed()]).await.unwrap();
+    let length_before_merge = hypercore.info().length;
+
+    writer.merge_segments().await.unwrap();
+    for block_index in 0..length_before_merge {
         let block = hypercore
             .get_with_options(block_index, GetOptions::without_waiting())
             .await
@@ -263,11 +306,107 @@ async fn the_previous_segment_is_cleared() {
         assert!(block.is_none(), "block {block_index} was not cleared");
     }
     let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
-    let found = reader
-        .find_feeds_matching_all_terms("unique7", usize::MAX)
+    assert_eq!(reader.manifest.segments.len(), 1);
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert_eq!(feed_ids(&find("unique7").await.unwrap()), [7]);
+    assert_eq!(feed_ids(&find("dinners").await.unwrap()), [2]);
+}
+
+#[tokio::test]
+async fn an_update_past_max_live_segments_merges_them() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    let feeds: Vec<FeedRecord> = (0..=MAX_LIVE_SEGMENTS as u8)
+        .map(|id_byte| {
+            feed(
+                id_byte,
+                &format!("Feed unique{id_byte}"),
+                "",
+                &format!("https://example.com/{id_byte}.xml"),
+            )
+        })
+        .collect();
+    let (last_feed, first_feeds) = feeds.split_last().unwrap();
+    for feed in first_feeds {
+        writer
+            .upsert_feeds(std::slice::from_ref(feed))
+            .await
+            .unwrap();
+    }
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(reader.manifest.segments.len(), MAX_LIVE_SEGMENTS);
+
+    writer
+        .upsert_feeds(std::slice::from_ref(last_feed))
         .await
         .unwrap();
-    assert_eq!(feed_ids(&found), [7]);
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(reader.manifest.segments.len(), 1);
+    let found = reader
+        .find_feeds_matching_all_terms("feed", usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(found, feeds);
+}
+
+#[tokio::test]
+async fn max_results_counts_only_current_records() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    let shared_feed = |id_byte: u8, description: &str| {
+        feed(
+            id_byte,
+            "Shared title",
+            description,
+            &format!("https://example.com/{id_byte}.xml"),
+        )
+    };
+    let originals: Vec<FeedRecord> = (0..10).map(|id_byte| shared_feed(id_byte, "")).collect();
+    writer.upsert_feeds(&originals).await.unwrap();
+    let replacements: Vec<FeedRecord> = (0..3).map(|id_byte| shared_feed(id_byte, "new")).collect();
+    writer.upsert_feeds(&replacements).await.unwrap();
+
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    let first_page = reader
+        .find_feeds_matching_all_terms("shared", 5)
+        .await
+        .unwrap();
+    // Newest segment first: the replacements, then the originals that were not replaced.
+    assert_eq!(feed_ids(&first_page), [0, 1, 2, 3, 4]);
+    assert_eq!(first_page[..3], replacements);
+    let all = reader
+        .find_feeds_matching_all_terms("shared", usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(feed_ids(&all), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+}
+
+#[tokio::test]
+async fn reopened_writer_keeps_replacements() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let renamed = FeedRecord {
+        title: "Ferris Weekly".to_owned(),
+        description: String::new(),
+        tags: Vec::new(),
+        ..rust_feed()
+    };
+    writer
+        .upsert_feeds(std::slice::from_ref(&renamed))
+        .await
+        .unwrap();
+    drop(writer);
+
+    let mut reopened = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    reopened.merge_segments().await.unwrap();
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert!(find("rust").await.unwrap().is_empty());
+    assert_eq!(
+        find("ferris").await.unwrap(),
+        std::slice::from_ref(&renamed)
+    );
 }
 
 #[tokio::test]
@@ -275,6 +414,8 @@ async fn an_index_with_no_feeds_matches_nothing() {
     let hypercore = memory_hypercore().await;
     let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
     writer.upsert_feeds(&[]).await.unwrap();
+    assert_eq!(hypercore.info().length, 0, "an empty batch writes nothing");
+    writer.merge_segments().await.unwrap();
 
     let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
     let found = reader
@@ -318,15 +459,11 @@ async fn a_last_block_that_is_not_a_manifest_fails() {
 #[tokio::test]
 async fn an_index_built_with_another_normalizer_is_refused() {
     let hypercore = memory_hypercore().await;
-    let empty_first_keys: Vec<String> = Vec::new();
     let encode_manifest = || -> Result<_, compact_encoding::EncodingError> {
         Ok(to_encoded_bytes!(
             MANIFEST_FORMAT.to_owned(),
             "some-other-normalizer".to_owned(),
-            0_u64,
-            Vec::<u32>::new(),
-            empty_first_keys.clone(),
-            empty_first_keys
+            0_u32
         ))
     };
     let manifest = encode_manifest().unwrap();

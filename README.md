@@ -17,7 +17,7 @@ deleted.
 | `search-core` | Feed record, term and source URL normalization, `SearchIndexWriter` / `SearchIndexReader` |
 | `search-snapshot` | Works. Whole-index snapshot in a core; the baseline |
 | `search-bee` | Works. Inverted index in a Hyperbee: one key per term, posting list as the value |
-| `search-segments` | Works. One sorted segment with a manifest as the last block; delta segments next |
+| `search-segments` | Works. Sorted segments with a manifest as the last block; updates append delta segments |
 | `search-eval` | Works. Synthetic corpus, simulated network; counts blocks, bytes and round trips per step |
 
 ## The problem
@@ -104,9 +104,9 @@ one key lookup per term, then one per result.
 ### 3. Immutable segments (`search-segments`)
 
 An LSM tree: sorted, immutable segments with large blocks, plus a manifest as the last block.
-Effectively a static B+tree with a fanout in the thousands. As built so far, there is one
-segment (records, postings, sources), rewritten on every update, and the manifest holds the
-first key of every block, so it alone says where any key is.
+Effectively a static B+tree with a fanout in the thousands. As built, each segment holds records,
+postings and sources, and the manifest holds the first key of every block in every live segment,
+so it alone says where any key is. An update appends a delta segment for the changed feeds.
 
 ```text
   core:  [ seg A: postings ... | term index ][ seg B (delta) ... | term index ][ manifest ]
@@ -118,13 +118,13 @@ first key of every block, so it alone says where any key is.
 
 - **Lookup cost**: measured: opening is 1 round trip (the manifest), and a query is 2 at most
   (posting blocks, then record blocks), at any size.
-- **Update cost**: today the writer appends the whole index again; readers fetch the new manifest
-  and, as queries need them, fresh blocks. Next: append a small delta segment and a new manifest;
-  merge deltas now and then and `clear` the old segments.
+- **Update cost**: measured: a delta segment and a new manifest, 4 blocks for one feed. Readers
+  fetch the new manifest, and their cached blocks stay valid. Every 8 updates the writer merges
+  all segments into one and `clear`s the old ones, rewriting the whole index.
 - **Good**: best read latency of the three; an index about the snapshot's size; atomic updates,
   since the manifest is the commit point; simple to build (no rebalancing).
-- **Bad**: a custom format; fetches whole 64 KiB blocks for one posting list or record; until
-  deltas exist, each update rewrites everything.
+- **Bad**: a custom format; fetches whole 64 KiB blocks for one posting list or record; merges
+  rewrite everything.
 
 ### Building blocks for any of the above
 
@@ -151,18 +151,18 @@ first key of every block, so it alone says where any key is.
 | Blocks to open | all of them | 14 at 10k | 1, the manifest |
 | Round trips to open | 1 + blocks / 16: 4 at 10k, 15 at 50k | about 15 per key: 14 at 10k | 1 |
 | Round trips per query, median (max) | 0 | 27 (40) at 10k | 1 (2) at 10k, 2 (2) at 50k |
-| Cost of an update for readers | download everything again | the changed paths | the new manifest, then fresh blocks as queries need them (deltas next) |
-| Cost of an update for the writer | append everything again | the changed paths | append everything again (deltas next) |
+| Cost of an update for readers | download everything again | the changed paths | the new manifest, then the delta's blocks as queries need them |
+| Cost of an update for the writer | append everything again | the changed paths: 9 blocks for one feed | a delta: 4 blocks for one feed; everything every 8 updates |
 | Index size, 10k feeds | 2.8 MiB | 23.8 MiB | 4.1 MiB |
-| Code to write | done | done | done for one segment; deltas and merging next |
+| Code to write | done | done | done; smarter merging next |
 | Fuzzy / ranked search | yes, in memory | prefix only | prefix only (FST: fuzzy) |
 | Good up to | a few MB | depends on round-trip latency | large |
 
 All numbers are measured by `search-eval` with 100 ms round trips. The snapshot opens 10k feeds
 in 4 round trips and 200k in 58, then answers queries from memory. Hyperbee answers a query in
 about 27 round trips at the median at any size but keeps readers current almost for free.
-Segments open in 1 round trip and answer a query in at most 2 at any size, at about the
-snapshot's index size. See `crates/search-eval/README.md` for the full table.
+Segments open in 1 round trip, answer a query in at most 2 at any size, and update with a
+4-block delta, at about the snapshot's index size. See `crates/search-eval/README.md` for the full table.
 
 ## Who writes, and forks
 

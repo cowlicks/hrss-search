@@ -1,12 +1,14 @@
 #![doc = include_str!("../README.md")]
 
-mod format;
+mod fetch;
+mod manifest;
 mod reader;
+mod segment;
 mod writer;
 
-pub use format::TARGET_BLOCK_SIZE;
 pub use reader::SegmentIndexReader;
-pub use writer::SegmentIndexWriter;
+pub use segment::TARGET_BLOCK_SIZE;
+pub use writer::{MAX_LIVE_SEGMENTS, SegmentIndexWriter};
 
 /// Errors from reading or writing a segment index.
 #[derive(Debug, thiserror::Error)]

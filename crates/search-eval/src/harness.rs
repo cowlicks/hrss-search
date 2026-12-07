@@ -41,6 +41,10 @@ pub struct Measurements {
     pub index_block_count: u64,
     /// Bytes of block data in the index core after the initial write.
     pub index_byte_length: u64,
+    /// Blocks the writer appended to add one feed.
+    pub update_appended_block_count: u64,
+    /// Bytes of block data the writer appended to add one feed.
+    pub update_appended_byte_length: u64,
     /// Opening a reader on a replica that knows the length but holds no blocks.
     pub open: Cost,
     /// Each query, in order.
@@ -111,9 +115,11 @@ pub async fn measure_backend<B: Backend>(
             source_url: "https://feeds.example.com/added.xml".to_owned(),
             tags: Vec::new(),
         };
+        let before_update = writer_core.info();
         writer
             .upsert_feeds(std::slice::from_ref(&added_feed))
             .await?;
+        let after_update = writer_core.info();
         wait_for_new_length(&reader_core, round_trip_latency)
             .await
             .context("updating")?;
@@ -134,6 +140,8 @@ pub async fn measure_backend<B: Backend>(
             feed_count: feeds.len(),
             index_block_count,
             index_byte_length,
+            update_appended_block_count: after_update.length - before_update.length,
+            update_appended_byte_length: after_update.byte_length - before_update.byte_length,
             open,
             per_query,
             per_query_match_count,

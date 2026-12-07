@@ -1,28 +1,19 @@
-//! The segment's blocks, the manifest describing them, and fetching them from a core.
+//! One segment: its blocks, and the directory saying which block holds each key.
 
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     ops::Range,
 };
 
-use compact_encoding::{CompactEncoding, EncodingError, to_encoded_bytes};
-use futures::{StreamExt, TryStreamExt, stream};
-use hypercore::Hypercore;
-use search_core::{FeedId, FeedRecord, TERM_NORMALIZER_VERSION};
+use compact_encoding::{CompactEncoding, EncodingError};
+use search_core::{FeedId, FeedRecord};
 
 use crate::SegmentIndexError;
 
 /// Blocks are filled with whole entries up to this size. An entry bigger than this, such as the
 /// posting list of a very common term, gets a block of its own.
 pub const TARGET_BLOCK_SIZE: usize = 64 * 1024;
-
-/// Marks a manifest block and its format version.
-pub(crate) const MANIFEST_FORMAT: &str = "search-segments-v1";
-
-/// Most blocks waited on at once. `hypercore` loses `get`s past 32 waiting at once (see
-/// `TODO.md`), and requests at most 16 blocks from a peer at a time anyway.
-const MAX_BLOCKS_FETCHED_AT_ONCE: usize = 16;
 
 /// A feed's position in the segment, in feed id order.
 pub(crate) type DocId = u32;
@@ -41,7 +32,7 @@ pub(crate) struct SegmentDirectory {
 }
 
 impl SegmentDirectory {
-    fn record_blocks(&self) -> Range<u64> {
+    pub(crate) fn record_blocks(&self) -> Range<u64> {
         section_after(self.first_block, &self.first_doc_id_per_record_block)
     }
 
@@ -91,47 +82,6 @@ impl SegmentDirectory {
             normalized_source_url,
             self.source_blocks(),
         )
-    }
-
-    /// Encodes the manifest: this directory and the term normalizer the segment was built with.
-    pub(crate) fn encode_as_manifest(&self) -> Result<Box<[u8]>, EncodingError> {
-        Ok(to_encoded_bytes!(
-            MANIFEST_FORMAT.to_owned(),
-            TERM_NORMALIZER_VERSION.to_owned(),
-            self.first_block,
-            self.first_doc_id_per_record_block,
-            self.first_term_per_posting_block,
-            self.first_source_url_per_source_block
-        ))
-    }
-
-    fn decode_manifest(block: &[u8]) -> Result<Self, SegmentIndexError> {
-        let (format, rest) = String::decode(block)?;
-        if format != MANIFEST_FORMAT {
-            return Err(SegmentIndexError::InvalidManifest(format!(
-                "expected format {MANIFEST_FORMAT:?}, found {format:?}"
-            )));
-        }
-        let (index_normalizer, rest) = String::decode(rest)?;
-        if index_normalizer != TERM_NORMALIZER_VERSION {
-            return Err(SegmentIndexError::NormalizerMismatch { index_normalizer });
-        }
-        let (first_block, rest) = u64::decode(rest)?;
-        let (first_doc_id_per_record_block, rest) = Vec::<DocId>::decode(rest)?;
-        let (first_term_per_posting_block, rest) = Vec::<String>::decode(rest)?;
-        let (first_source_url_per_source_block, rest) = Vec::<String>::decode(rest)?;
-        if !rest.is_empty() {
-            return Err(SegmentIndexError::InvalidManifest(format!(
-                "{} trailing bytes",
-                rest.len()
-            )));
-        }
-        Ok(Self {
-            first_block,
-            first_doc_id_per_record_block,
-            first_term_per_posting_block,
-            first_source_url_per_source_block,
-        })
     }
 }
 
@@ -232,7 +182,10 @@ impl<Key> SectionBuilder<Key> {
     }
 }
 
-fn append_encoded(entry: &mut Vec<u8>, value: &impl CompactEncoding) -> Result<(), EncodingError> {
+pub(crate) fn append_encoded(
+    entry: &mut Vec<u8>,
+    value: &impl CompactEncoding,
+) -> Result<(), EncodingError> {
     entry.extend_from_slice(&value.to_encoded_bytes()?);
     Ok(())
 }
@@ -320,7 +273,7 @@ pub(crate) fn find_record(
     Ok(FeedRecord::decode(rest)?.0)
 }
 
-fn decode_record_block(block: &[u8]) -> Result<Vec<FeedRecord>, EncodingError> {
+pub(crate) fn decode_record_block(block: &[u8]) -> Result<Vec<FeedRecord>, EncodingError> {
     let mut records = Vec::new();
     let mut rest = block;
     while !rest.is_empty() {
@@ -329,63 +282,4 @@ fn decode_record_block(block: &[u8]) -> Result<Vec<FeedRecord>, EncodingError> {
         rest = after;
     }
     Ok(records)
-}
-
-/// Reads the manifest in the core's last block. Fails if it describes a segment that does not
-/// end right before it, or was built with another term normalizer.
-pub(crate) async fn read_manifest(
-    hypercore: &Hypercore,
-) -> Result<SegmentDirectory, SegmentIndexError> {
-    let Some(manifest_block) = hypercore.info().length.checked_sub(1) else {
-        return Err(SegmentIndexError::EmptyCore);
-    };
-    let directory =
-        SegmentDirectory::decode_manifest(&get_block(hypercore, manifest_block).await?)?;
-    if directory.blocks().end != manifest_block {
-        return Err(SegmentIndexError::InvalidManifest(format!(
-            "segment blocks {:?} do not end at the manifest, block {manifest_block}",
-            directory.blocks()
-        )));
-    }
-    Ok(directory)
-}
-
-/// Every record in the segment, in doc id order. Downloads the record blocks as one range.
-pub(crate) async fn read_all_records(
-    hypercore: &Hypercore,
-    directory: &SegmentDirectory,
-) -> Result<Vec<FeedRecord>, SegmentIndexError> {
-    let record_blocks = directory.record_blocks();
-    hypercore.download(record_blocks.clone()).done().await?;
-    let mut records = Vec::new();
-    for block_index in record_blocks {
-        records.extend(decode_record_block(
-            &get_block(hypercore, block_index).await?,
-        )?);
-    }
-    Ok(records)
-}
-
-/// Fetches blocks concurrently, a few at a time.
-pub(crate) async fn get_blocks(
-    hypercore: &Hypercore,
-    block_indexes: BTreeSet<u64>,
-) -> Result<BTreeMap<u64, Vec<u8>>, SegmentIndexError> {
-    stream::iter(block_indexes)
-        .map(|block_index| async move {
-            Ok::<_, SegmentIndexError>((block_index, get_block(hypercore, block_index).await?))
-        })
-        .buffered(MAX_BLOCKS_FETCHED_AT_ONCE)
-        .try_collect()
-        .await
-}
-
-pub(crate) async fn get_block(
-    hypercore: &Hypercore,
-    block_index: u64,
-) -> Result<Vec<u8>, SegmentIndexError> {
-    hypercore
-        .get(block_index)
-        .await?
-        .ok_or(SegmentIndexError::MissingBlock(block_index))
 }
