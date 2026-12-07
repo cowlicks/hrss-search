@@ -1,0 +1,20 @@
+[package]
+name = "search-segments"
+description = "Search index stored as immutable sorted segments in a Hypercore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+compact-encoding.workspace = true
+futures.workspace = true
+hypercore.workspace = true
+search-core.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

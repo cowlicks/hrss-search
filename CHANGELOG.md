@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `search-core`: `FeedRecord::indexed_terms`, a compact encoding of `FeedRecord`, and
   `FeedValidationError`, shared by every backend.
 
+* `search-segments`: `SegmentIndexWriter` and `SegmentIndexReader`. One sorted segment (records,
+  gap-encoded posting lists, source URLs, each in 64 KiB blocks of whole entries) and a manifest
+  holding the first key of every block. Opening fetches the manifest; a query fetches its posting
+  blocks, then its record blocks. Each update writes a new segment and clears the old one.
+* `search-eval`: `SegmentsBackend`.
+* `search-core`: `feed_ids_by_normalized_source_url` and `intersect_sorted_posting_lists`, used
+  by every backend instead of their own copies.
+
 ### Changed
 
 * `SearchIndexReader::find_feeds_matching_all_terms` takes `max_results`: a lazy backend fetches

@@ -17,6 +17,7 @@ hypercore_handshake = "0.7.0"
 # The local checkout, without its default `ffi` feature (uniffi bindings).
 hyperbee = { path = "../bee", default-features = false }
 search-bee = { path = "crates/search-bee" }
+search-segments = { path = "crates/search-segments" }
 search-core = { path = "crates/search-core" }
 search-snapshot = { path = "crates/search-snapshot" }
 thiserror = "2"

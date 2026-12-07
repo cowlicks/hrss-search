@@ -3,7 +3,7 @@
 mod encoding;
 mod normalize;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use normalize::{TERM_NORMALIZER_VERSION, normalize_source_url, normalize_terms};
 
@@ -60,6 +60,52 @@ pub enum FeedValidationError {
     },
 }
 
+/// Normalizes each feed's source URL, and checks no two feeds share one.
+///
+/// Returns the feed id for each normalized source URL, sorted by URL. Fails on the first feed
+/// whose URL is invalid or already taken by an earlier feed.
+pub fn feed_ids_by_normalized_source_url<'a>(
+    feeds: impl IntoIterator<Item = &'a FeedRecord>,
+) -> Result<BTreeMap<String, FeedId>, FeedValidationError> {
+    let mut feed_ids_by_url = BTreeMap::new();
+    for feed in feeds {
+        let normalized_source_url = normalize_source_url(&feed.source_url)?;
+        if let Some(&existing_feed_id) = feed_ids_by_url.get(&normalized_source_url) {
+            return Err(FeedValidationError::DuplicateSourceUrl {
+                source_url: feed.source_url.clone(),
+                existing_feed_id,
+                new_feed_id: feed.feed_id,
+            });
+        }
+        feed_ids_by_url.insert(normalized_source_url, feed.feed_id);
+    }
+    Ok(feed_ids_by_url)
+}
+
+/// The first `max_results` ids present in every list, in ascending order. Each list must be
+/// sorted ascending. No lists means no matches.
+///
+/// Walks the shortest list and binary-searches the others, so the cost follows the rarest term.
+pub fn intersect_sorted_posting_lists<Id: Ord + Copy>(
+    mut posting_lists: Vec<&[Id]>,
+    max_results: usize,
+) -> Vec<Id> {
+    posting_lists.sort_by_key(|posting_list| posting_list.len());
+    let Some((shortest, others)) = posting_lists.split_first() else {
+        return Vec::new();
+    };
+    shortest
+        .iter()
+        .copied()
+        .filter(|id| {
+            others
+                .iter()
+                .all(|posting_list| posting_list.binary_search(id).is_ok())
+        })
+        .take(max_results)
+        .collect()
+}
+
 /// Builds and updates an index. Only the curator writes.
 #[expect(
     async_fn_in_trait,
@@ -97,4 +143,67 @@ pub trait SearchIndexReader {
         &self,
         source_url: &str,
     ) -> Result<Option<FeedRecord>, Self::Error>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(id_byte: u8, source_url: &str) -> FeedRecord {
+        FeedRecord {
+            feed_id: [id_byte; 32],
+            title: String::new(),
+            description: String::new(),
+            source_url: source_url.to_owned(),
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn source_urls_are_normalized_and_must_be_unique() {
+        let feeds = [
+            feed(1, "https://EXAMPLE.com/b.xml"),
+            feed(2, "https://example.com/a.xml"),
+        ];
+        let feed_ids_by_url = feed_ids_by_normalized_source_url(&feeds).unwrap();
+        let sorted: Vec<_> = feed_ids_by_url.into_iter().collect();
+        assert_eq!(
+            sorted,
+            [
+                ("https://example.com/a.xml".to_owned(), [2; 32]),
+                ("https://example.com/b.xml".to_owned(), [1; 32]),
+            ]
+        );
+
+        let shared = [
+            feed(1, "https://example.com/a.xml"),
+            feed(2, "https://example.com/a.xml#x"),
+        ];
+        assert!(matches!(
+            feed_ids_by_normalized_source_url(&shared),
+            Err(FeedValidationError::DuplicateSourceUrl {
+                existing_feed_id: [1, ..],
+                new_feed_id: [2, ..],
+                ..
+            })
+        ));
+        assert!(matches!(
+            feed_ids_by_normalized_source_url(&[feed(1, "not a url")]),
+            Err(FeedValidationError::InvalidSourceUrl { .. })
+        ));
+    }
+
+    #[test]
+    fn intersection_keeps_ids_in_every_list_up_to_max_results() {
+        let common: &[u32] = &[1, 2, 3, 5, 8, 13];
+        let odd: &[u32] = &[1, 3, 5, 7, 9, 11, 13];
+        assert_eq!(
+            intersect_sorted_posting_lists(vec![common, odd], 10),
+            [1, 3, 5, 13]
+        );
+        assert_eq!(intersect_sorted_posting_lists(vec![common, odd], 2), [1, 3]);
+        assert_eq!(intersect_sorted_posting_lists(vec![common], 10), common);
+        assert!(intersect_sorted_posting_lists::<u32>(vec![], 10).is_empty());
+        assert!(intersect_sorted_posting_lists(vec![common, &[]], 10).is_empty());
+    }
 }

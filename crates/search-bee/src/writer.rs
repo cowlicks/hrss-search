@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use compact_encoding::CompactEncoding;
 use hyperbee::Hyperbee;
 use hypercore::Hypercore;
 use search_core::{
     FeedId, FeedRecord, FeedValidationError, SearchIndexWriter, TERM_NORMALIZER_VERSION,
-    normalize_source_url,
+    feed_ids_by_normalized_source_url, normalize_source_url,
 };
 
 use crate::{
@@ -48,17 +48,8 @@ impl BeeIndexWriter {
         &self,
         feeds_by_id: &BTreeMap<FeedId, &FeedRecord>,
     ) -> Result<BTreeMap<FeedId, String>, BeeIndexError> {
-        let mut normalized_source_urls = BTreeMap::new();
-        let mut feed_id_by_normalized_source_url = HashMap::new();
-        for (feed_id, feed) in feeds_by_id {
-            let normalized_source_url = normalize_source_url(&feed.source_url)?;
-            if let Some(existing_feed_id) =
-                feed_id_by_normalized_source_url.insert(normalized_source_url.clone(), *feed_id)
-            {
-                return Err(duplicate_source_url(feed, existing_feed_id));
-            }
-            normalized_source_urls.insert(*feed_id, normalized_source_url);
-        }
+        let feed_id_by_normalized_source_url =
+            feed_ids_by_normalized_source_url(feeds_by_id.values().copied())?;
         for (normalized_source_url, feed_id) in &feed_id_by_normalized_source_url {
             let Some(doc_id) = get_doc_id(&self.bee, &source_key(normalized_source_url)).await?
             else {
@@ -69,7 +60,10 @@ impl BeeIndexWriter {
                 return Err(duplicate_source_url(feeds_by_id[feed_id], existing_feed_id));
             }
         }
-        Ok(normalized_source_urls)
+        Ok(feed_id_by_normalized_source_url
+            .into_iter()
+            .map(|(normalized_source_url, feed_id)| (feed_id, normalized_source_url))
+            .collect())
     }
 }
 

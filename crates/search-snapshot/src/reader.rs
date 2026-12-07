@@ -1,7 +1,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use hypercore::Hypercore;
-use search_core::{FeedRecord, SearchIndexReader, normalize_source_url, normalize_terms};
+use search_core::{
+    FeedRecord, SearchIndexReader, intersect_sorted_posting_lists, normalize_source_url,
+    normalize_terms,
+};
 
 use crate::{SnapshotError, format::read_latest_snapshot};
 
@@ -62,23 +65,13 @@ impl SearchIndexReader for SnapshotIndexReader {
         let mut posting_lists = Vec::with_capacity(query_terms.len());
         for term in &query_terms {
             match self.feed_indexes_by_term.get(term) {
-                Some(posting_list) => posting_lists.push(posting_list),
+                Some(posting_list) => posting_lists.push(posting_list.as_slice()),
                 None => return Ok(Vec::new()),
             }
         }
-        posting_lists.sort_by_key(|posting_list| posting_list.len());
-        let Some((shortest, others)) = posting_lists.split_first() else {
-            return Ok(Vec::new());
-        };
-        Ok(shortest
-            .iter()
-            .filter(|feed_index| {
-                others
-                    .iter()
-                    .all(|posting_list| posting_list.binary_search(feed_index).is_ok())
-            })
-            .take(max_results)
-            .map(|&feed_index| self.feeds[feed_index].clone())
+        Ok(intersect_sorted_posting_lists(posting_lists, max_results)
+            .into_iter()
+            .map(|feed_index| self.feeds[feed_index].clone())
             .collect())
     }
 

@@ -2,12 +2,13 @@ use futures::{StreamExt, TryStreamExt, future::try_join_all, stream};
 use hyperbee::Hyperbee;
 use hypercore::Hypercore;
 use search_core::{
-    FeedRecord, SearchIndexReader, TERM_NORMALIZER_VERSION, normalize_source_url, normalize_terms,
+    FeedRecord, SearchIndexReader, TERM_NORMALIZER_VERSION, intersect_sorted_posting_lists,
+    normalize_source_url, normalize_terms,
 };
 
 use crate::{
     BeeIndexError,
-    keys::{DocId, NORMALIZER_KEY, get_doc_id, get_feed, get_posting_list, get_value, source_key},
+    keys::{NORMALIZER_KEY, get_doc_id, get_feed, get_posting_list, get_value, source_key},
 };
 
 /// Most feed records fetched at once for one query's results. Each fetch waits on at most one
@@ -60,26 +61,16 @@ impl SearchIndexReader for BeeIndexReader {
         if query_terms.is_empty() {
             return Ok(Vec::new());
         }
-        let mut posting_lists = try_join_all(
+        let posting_lists = try_join_all(
             query_terms
                 .iter()
                 .map(|term| get_posting_list(&self.bee, term)),
         )
         .await?;
-        posting_lists.sort_by_key(Vec::len);
-        let (shortest, others) = posting_lists
-            .split_first()
-            .expect("there is at least one query term");
-        let matching_doc_ids: Vec<DocId> = shortest
-            .iter()
-            .copied()
-            .filter(|doc_id| {
-                others
-                    .iter()
-                    .all(|posting_list| posting_list.binary_search(doc_id).is_ok())
-            })
-            .take(max_results)
-            .collect();
+        let matching_doc_ids = intersect_sorted_posting_lists(
+            posting_lists.iter().map(Vec::as_slice).collect(),
+            max_results,
+        );
         stream::iter(matching_doc_ids)
             .map(|doc_id| get_feed(&self.bee, doc_id))
             .buffered(MAX_FEEDS_FETCHED_AT_ONCE)

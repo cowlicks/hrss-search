@@ -28,7 +28,7 @@ Run it with `cargo run --release -p search-eval` (feed counts 1k, 10k and 50k), 
 
 [`measure_backend`] does all of it for one [`Backend`] and returns [`Measurements`]. Each backend
 gets a small [`Backend`] impl saying how to open its writer and reader; the rest goes through the
-`search-core` traits: [`SnapshotBackend`] and [`BeeBackend`] so far.
+`search-core` traits: [`SnapshotBackend`], [`BeeBackend`] and [`SegmentsBackend`].
 
 Nothing is spawned: the writer's replication, the reader's replication and the measurements are
 three futures polled together in one `tokio::select!`, so both peers keep replicating for the
@@ -113,10 +113,13 @@ For the snapshot it does not matter: only the total size does.
 |---|---:|---:|---:|---:|---:|---:|
 | snapshot | 1,000 | 6 blocks, 0.3 MiB | 6 blocks, 2 round trips | 0 | 6 blocks, 2 | 0 |
 | bee | 1,000 | 15,430 blocks, 3.3 MiB | 10 blocks, 10 round trips | 34 blocks, 17.5 (34) | 1 block, 1 | 0 |
+| segments | 1,000 | 10 blocks, 0.5 MiB | 1 block, 1 round trip | 0 blocks, 0 (2) | 1 block, 1 | 0 blocks, 0 |
 | snapshot | 10,000 | 46 blocks, 2.8 MiB | 46 blocks, 4 round trips | 0 | 46 blocks, 4 | 0 |
 | bee | 10,000 | 70,728 blocks, 23.8 MiB | 14 blocks, 14 round trips | 42 blocks, 27 (40) | 1 block, 1 | 0 |
+| segments | 10,000 | 68 blocks, 4.1 MiB | 1 block, 1 round trip | 2 blocks, 1 (2) | 1 block, 1 | 2 blocks, 1 |
 | snapshot | 50,000 | 225 blocks, 14 MiB | 225 blocks, 15 round trips | 0 | 225 blocks, 15 | 0 |
 | bee | 50,000 | 199,889 blocks, 86.5 MiB | 15 blocks, 15 round trips | 70 blocks, 29 (53) | 1 block, 1 | 0 |
+| segments | 50,000 | 316 blocks, 19.5 MiB | 1 block, 1 round trip | 3 blocks, 2 (2) | 1 block, 1 | 3 blocks, 2 |
 | snapshot | 200,000 | 899 blocks, 56 MiB | 899 blocks, 58 round trips | 0 | 899 blocks, 58 | 0 |
 
 **Snapshot**: opening fetches every block, queries are free, and any update means fetching
@@ -128,10 +131,17 @@ then records), 2 to 3 s at the median. Staying current is nearly free: after an 
 reader fetches only the changed paths. The index is 6 to 12 times bigger than the snapshot, since
 every key written is its own block with the path to it.
 
-**So far**: up to 50k feeds the snapshot wins every query-time measure; Hyperbee wins on the cost
-of staying current, and its per-query latency does not grow with the number of feeds. Where it
-loses is fixed costs: about 15 sequential round trips per lookup (small nodes, keys outside
-them, no prefetch) and no batch put.
+**Segments**: opening fetches only the manifest, and a query fetches the posting blocks of its
+terms together, then the record blocks of its results together: at most 2 round trips at any
+size. Blocks already fetched are reused, so at 1k feeds, where the whole segment is 10 blocks,
+most queries fetch nothing. Every update writes a whole new segment for now, so after one, the
+reader fetches the new manifest and each query fetches its blocks again; delta segments will
+keep most blocks valid.
+
+**So far**: segments read best: 1 round trip to open and at most 2 per query at any size, with
+an index 1.4 times the snapshot's. The snapshot only wins once it is loaded, and loading grows
+with the index. Hyperbee keeps readers current most cheaply, but pays about 15 sequential round
+trips per lookup (small nodes, keys outside them, no prefetch) and has no batch put.
 
 The harness found two `hypercore` issues on the way (both in `TODO.md`). Before, the snapshot
 fetched blocks one after another, one round trip each: 46 for 10k feeds. Fetching them with

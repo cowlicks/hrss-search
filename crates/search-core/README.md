@@ -106,5 +106,9 @@ A writer refuses a batch with an unparseable or shared source URL, with a
 [`FeedValidationError`]; every backend wraps it in its own `Error` type. Errors are
 `Send + Sync + 'static`, so generic code can use `?` on them.
 
+Two helpers keep backends from repeating these rules:
+[`feed_ids_by_normalized_source_url`] checks a set of feeds' source URLs and returns them sorted,
+and [`intersect_sorted_posting_lists`] does the AND of a query's posting lists.
+
 The traits use `async fn` without a `Send` bound: under
 structured concurrency nothing is spawned, so the futures never cross threads.

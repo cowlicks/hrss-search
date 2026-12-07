@@ -1,9 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use hypercore::Hypercore;
-use search_core::{
-    FeedId, FeedRecord, FeedValidationError, SearchIndexWriter, normalize_source_url,
-};
+use search_core::{FeedId, FeedRecord, SearchIndexWriter, feed_ids_by_normalized_source_url};
 
 use crate::{
     SnapshotError,
@@ -74,20 +72,7 @@ impl SearchIndexWriter for SnapshotIndexWriter {
         for feed in feeds {
             updated_feeds_by_id.insert(feed.feed_id, feed.clone());
         }
-        let mut feed_id_by_normalized_source_url = HashMap::new();
-        for feed in updated_feeds_by_id.values() {
-            let normalized_source_url = normalize_source_url(&feed.source_url)?;
-            if let Some(existing_feed_id) =
-                feed_id_by_normalized_source_url.insert(normalized_source_url, feed.feed_id)
-            {
-                return Err(FeedValidationError::DuplicateSourceUrl {
-                    source_url: feed.source_url.clone(),
-                    existing_feed_id,
-                    new_feed_id: feed.feed_id,
-                }
-                .into());
-            }
-        }
+        feed_ids_by_normalized_source_url(updated_feeds_by_id.values())?;
         self.feeds_by_id = updated_feeds_by_id;
         self.append_snapshot().await
     }

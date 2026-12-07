@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::{SnapshotBackend, generate_feeds, measure_backend, pick_queries};
+use crate::{SegmentsBackend, SnapshotBackend, generate_feeds, measure_backend, pick_queries};
 
 #[test]
 fn corpus_is_deterministic_and_queries_come_from_titles() {
@@ -75,4 +75,34 @@ async fn snapshot_open_fetches_many_blocks_per_round_trip() {
         measurements.open.round_trips,
         measurements.index_block_count
     );
+}
+
+/// Enough feeds for many blocks in each section: opening fetches only the manifest, and a query
+/// fetches its posting blocks together, then its record blocks together.
+#[tokio::test(start_paused = true)]
+async fn segments_open_fetches_the_manifest_and_queries_take_a_few_round_trips() {
+    let feeds = generate_feeds(8_000, 1);
+    let queries = pick_queries(&feeds, 10, 2);
+
+    let measurements =
+        measure_backend::<SegmentsBackend>(&feeds, &queries, Duration::from_millis(100))
+            .await
+            .unwrap();
+
+    assert!(measurements.index_block_count > 33);
+    assert_eq!(measurements.open.blocks_fetched, 1);
+    assert_eq!(measurements.open.round_trips, 1.0);
+    for query_cost in measurements
+        .per_query
+        .iter()
+        .chain(&measurements.per_query_after_update)
+    {
+        // Posting blocks, then record blocks: up to 20 of them, 16 requested at a time.
+        assert!(
+            query_cost.round_trips <= 3.0,
+            "{} round trips",
+            query_cost.round_trips
+        );
+    }
+    assert_eq!(measurements.reopen_after_update.blocks_fetched, 1);
 }

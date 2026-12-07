@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use search_eval::{
-    Backend, BeeBackend, Measurements, SnapshotBackend, generate_feeds, measure_backend,
-    pick_queries,
+    Backend, BeeBackend, Measurements, SegmentsBackend, SnapshotBackend, generate_feeds,
+    measure_backend, pick_queries,
 };
 
 const DEFAULT_FEED_COUNTS: [u32; 3] = [1_000, 10_000, 50_000];
@@ -39,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
         let queries = pick_queries(&feeds, QUERY_COUNT, QUERY_SEED);
         print_row(&run::<SnapshotBackend>(&feeds, &queries).await?);
         print_row(&run::<BeeBackend>(&feeds, &queries).await?);
+        print_row(&run::<SegmentsBackend>(&feeds, &queries).await?);
     }
     Ok(())
 }

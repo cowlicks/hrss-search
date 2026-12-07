@@ -13,6 +13,7 @@ hypercore.workspace = true
 hypercore_handshake.workspace = true
 search-bee.workspace = true
 search-core.workspace = true
+search-segments.workspace = true
 search-snapshot.workspace = true
 # test-util for the paused clock: injected latency costs no real time, and elapsed time divided
 # by the latency counts sequential round trips.

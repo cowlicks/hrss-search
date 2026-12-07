@@ -1,6 +1,7 @@
 use hypercore::Hypercore;
 use search_bee::{BeeIndexReader, BeeIndexWriter};
 use search_core::{SearchIndexReader, SearchIndexWriter};
+use search_segments::{SegmentIndexReader, SegmentIndexWriter};
 use search_snapshot::{SnapshotIndexReader, SnapshotIndexWriter};
 
 /// How the harness opens one backend's writer and reader. Everything else goes through the
@@ -56,5 +57,23 @@ impl Backend for BeeBackend {
 
     async fn open_reader(hypercore: &Hypercore) -> anyhow::Result<Self::Reader> {
         Ok(BeeIndexReader::open(hypercore).await?)
+    }
+}
+
+/// [`search_segments`]: sorted, immutable segments with a manifest as the last block.
+#[derive(Debug)]
+pub struct SegmentsBackend;
+
+impl Backend for SegmentsBackend {
+    const NAME: &'static str = "segments";
+    type Writer = SegmentIndexWriter;
+    type Reader = SegmentIndexReader;
+
+    async fn open_writer(hypercore: Hypercore) -> anyhow::Result<Self::Writer> {
+        Ok(SegmentIndexWriter::open(hypercore).await?)
+    }
+
+    async fn open_reader(hypercore: &Hypercore) -> anyhow::Result<Self::Reader> {
+        Ok(SegmentIndexReader::open(hypercore).await?)
     }
 }
