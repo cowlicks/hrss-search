@@ -97,9 +97,9 @@ one key lookup per term, then one per result.
   fetch only the changed paths: after adding a feed, the same queries fetched nothing new.
 - **Good**: already written; incremental updates; only the needed blocks are fetched; query
   latency does not grow with the number of feeds.
-- **Bad**: small fanout, keys outside nodes and no prefetch make every lookup slow; no batch put,
-  so writes are not atomic and every key is its own block, making the index 6 to 12 times the
-  snapshot's size.
+- **Bad**: small fanout, keys outside nodes and no prefetch make every lookup slow; every key is
+  its own block, making the index 2 to 3 times the snapshot's size, even with each update written
+  as one atomic Hyperbee batch.
 
 ### 3. Immutable segments (`search-segments`)
 
@@ -153,7 +153,7 @@ so it alone says where any key is. An update appends a delta segment for the cha
 | Round trips per query, median (max) | 0 | 27 (40) at 10k | 1 (2) at 10k, 2 (2) at 50k |
 | Cost of an update for readers | download everything again | the changed paths | the new manifest, then the delta's blocks as queries need them |
 | Cost of an update for the writer | append everything again | the changed paths: 9 blocks for one feed | a delta: 4 blocks for one feed, plus merges of small segments |
-| Index size, 10k feeds | 2.8 MiB | 23.8 MiB | 4.1 MiB |
+| Index size, 10k feeds | 2.8 MiB | 6.2 MiB | 4.1 MiB |
 | Code to write | done | done | done |
 | Fuzzy / ranked search | yes, in memory | prefix only | prefix only (FST: fuzzy) |
 | Good up to | a few MB | depends on round-trip latency | large |

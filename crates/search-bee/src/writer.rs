@@ -98,8 +98,8 @@ impl SearchIndexWriter for BeeIndexWriter {
     /// A feed id given twice keeps its last record. Moving a source URL from one feed to another
     /// in a single batch is refused as a duplicate.
     ///
-    /// Changed posting lists are gathered first, so each changed term costs one `put`. Writes
-    /// are not atomic: `hyperbee` has no batch, so a failure part way leaves some written.
+    /// Changed posting lists are gathered first, so each changed term costs one `put`. Every
+    /// write goes in one Hyperbee batch, appended at once, so a failure writes nothing.
     async fn upsert_feeds(&mut self, feeds: &[FeedRecord]) -> Result<(), BeeIndexError> {
         let feeds_by_id: BTreeMap<FeedId, &FeedRecord> =
             feeds.iter().map(|feed| (feed.feed_id, feed)).collect();
@@ -159,26 +159,29 @@ impl SearchIndexWriter for BeeIndexWriter {
             ));
         }
 
+        // One batch, so the update is appended at once or not at all.
+        let mut batch = self.bee.batch();
         for (term, posting_list) in &changed_posting_lists {
             if posting_list.is_empty() {
-                self.bee.del(&term_key(term)).await?;
+                batch.del(&term_key(term)).await?;
             } else {
-                self.bee
+                batch
                     .put(&term_key(term), Some(&posting_list.to_encoded_bytes()?))
                     .await?;
             }
         }
         for key in &keys_to_delete {
-            self.bee.del(key).await?;
+            batch.del(key).await?;
         }
         for (key, value) in &values_to_put {
-            self.bee.put(key, Some(value)).await?;
+            batch.put(key, Some(value)).await?;
         }
         if next_doc_id != first_new_doc_id {
-            self.bee
+            batch
                 .put(NEXT_DOC_ID_KEY, Some(&next_doc_id.to_encoded_bytes()?))
                 .await?;
         }
+        batch.commit().await?;
         Ok(())
     }
 }

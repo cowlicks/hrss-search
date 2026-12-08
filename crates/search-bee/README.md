@@ -101,24 +101,26 @@ writing anything, then plans every change in memory and writes each changed key 
             records     f/<doc id>, s/<url> (and drop the old s/ key if the URL changed)
               |
               v
-          one put per changed posting list (a del if it is now empty), then the records,
-          then next-doc-id
+          one Hyperbee batch: a put per changed posting list (a del if it is now empty),
+          then the records, then next-doc-id; appended at once
 ```
 
 Gathering the posting lists first matters: a batch of 10k feeds changes each common term's
 list thousands of times, but writes it once.
 
-Hyperbee commits every `put` as its own block, and each block carries the tree nodes on the
-path to its key:
+Hyperbee writes every `put` as its own block, and a lone `put`'s block carries the tree nodes
+on the path to its key. In a batch, a block keeps only the nodes no later `put` in the batch
+rewrote, and only the last block keeps the root, so each changed node is written about once:
 
 ```text
-  put t/w7:   [ ...older blocks... ][ block: key t/w7, value, nodes root -> ... -> leaf ]
-  put f/12:   [ ...                                                  ][ block: f/12, new path ]
-                                                                         ^ new root
+  one put at a time:  [ t/w7, path ][ f/12, path ][ s/..., path ]      every path rewritten
+  one batch:          [ t/w7, -    ][ f/12, -    ][ s/..., nodes ]     nodes written once,
+                                                       ^ root          the root in the last
 ```
 
-So an index costs one block per key written, plus the rewritten path in each: 70,728 blocks and
-23.8 MiB for 10k feeds, against the snapshot's 46 blocks and 2.8 MiB.
+So an index costs one block per key written: 70,728 blocks and 6.2 MiB for 10k feeds, against
+the snapshot's 46 blocks and 2.8 MiB. Before the batch, rewriting the path in every block made it
+23.8 MiB.
 
 ## Staying current
 
@@ -129,12 +131,11 @@ feeds.
 
 ## Limitations
 
-- **Not atomic.** `hyperbee` has no batch put, so a batch is many puts; a failure part way leaves
-  some written. (In `TODO.md`.)
 - **Lookups are slow.** About 15 sequential round trips per key at 10k feeds and up, because of
   the small nodes and keys stored outside them. JS Hyperbee prefetches the blocks a lookup will
   need with a protocol extension that the Rust crate lacks. (In `TODO.md`.)
-- **Large index.** 6 to 12 times the snapshot's bytes, from writing every key as its own block.
+- **Bigger index.** 2 to 3 times the snapshot's bytes: every key is its own block, with
+  the posting lists and source keys on top of the records.
 - **Hot posting lists are big.** The most common term's list holds nearly every doc id: about
   200 KB at 50k feeds, rewritten whenever a feed with that term changes.
 - A source URL cannot move from one feed to another within one batch: it is refused as a

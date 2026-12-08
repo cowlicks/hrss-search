@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `SearchIndexWriter::Error` and `SearchIndexReader::Error` must be `Send + Sync + 'static`.
 * The workspace README compares the approaches. Each crate's README is its crate docs, with
   diagrams of its approach and links to its items.
+* `search-bee` writes each update as one Hyperbee batch (`Hyperbee::batch`, local `bee` branch
+  `batch`): updates are atomic, and the index is 6.2 MiB at 10k feeds instead of 23.8, since
+  each changed tree node is written once rather than in every block.
 
 ### Removed
 
