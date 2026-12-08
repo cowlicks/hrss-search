@@ -39,8 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by every backend instead of their own copies.
 * `search-segments`: delta segments. An update appends a segment with only the batch's feeds and
   a manifest listing every live segment with its replaced doc ids; queries read all segments at
-  once, newest first. Past `MAX_LIVE_SEGMENTS` (8) an update merges everything into one segment;
-  `SegmentIndexWriter::merge_segments` does it on request. An empty batch writes nothing.
+  once, newest first. An update also merges the newest segments holding at most
+  `MERGE_SIZE_RATIO` (8) times the feeds gathered so far, so segment sizes grow geometrically;
+  `SegmentIndexWriter::merge_segments` merges everything on request. An empty batch writes
+  nothing.
 * `search-eval`: the table reports what the writer appends for an update.
 
 ### Changed

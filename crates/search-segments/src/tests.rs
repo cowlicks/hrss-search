@@ -3,8 +3,8 @@ use hypercore::{GetOptions, Hypercore, HypercoreBuilder, Storage};
 use search_core::{FeedRecord, FeedValidationError, SearchIndexReader, SearchIndexWriter};
 
 use crate::{
-    MAX_LIVE_SEGMENTS, SegmentIndexError, SegmentIndexReader, SegmentIndexWriter,
-    TARGET_BLOCK_SIZE, manifest::MANIFEST_FORMAT,
+    MERGE_SIZE_RATIO, SegmentIndexError, SegmentIndexReader, SegmentIndexWriter, TARGET_BLOCK_SIZE,
+    manifest::MANIFEST_FORMAT,
 };
 
 async fn memory_hypercore() -> Hypercore {
@@ -312,41 +312,77 @@ async fn merging_clears_everything_before_the_merged_segment() {
     assert_eq!(feed_ids(&find("dinners").await.unwrap()), [2]);
 }
 
+fn numbered_feed(number: u32) -> FeedRecord {
+    let mut feed_id = [0; 32];
+    feed_id[..4].copy_from_slice(&number.to_be_bytes());
+    FeedRecord {
+        feed_id,
+        title: format!("Feed unique{number}"),
+        description: String::new(),
+        source_url: format!("https://example.com/{number}.xml"),
+        tags: Vec::new(),
+    }
+}
+
 #[tokio::test]
-async fn an_update_past_max_live_segments_merges_them() {
+async fn an_update_merges_the_newest_segments_that_are_not_much_bigger() {
     let hypercore = memory_hypercore().await;
     let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
-    let feeds: Vec<FeedRecord> = (0..=MAX_LIVE_SEGMENTS as u8)
-        .map(|id_byte| {
-            feed(
-                id_byte,
-                &format!("Feed unique{id_byte}"),
-                "",
-                &format!("https://example.com/{id_byte}.xml"),
-            )
-        })
-        .collect();
-    let (last_feed, first_feeds) = feeds.split_last().unwrap();
-    for feed in first_feeds {
-        writer
-            .upsert_feeds(std::slice::from_ref(feed))
+    let base_feed_count = MERGE_SIZE_RATIO as u32 * 2 + 1;
+    let base: Vec<FeedRecord> = (0..base_feed_count).map(numbered_feed).collect();
+    writer.upsert_feeds(&base).await.unwrap();
+    let segment_count = || async {
+        SegmentIndexReader::open(&hypercore)
             .await
-            .unwrap();
-    }
-    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
-    assert_eq!(reader.manifest.segments.len(), MAX_LIVE_SEGMENTS);
+            .unwrap()
+            .manifest
+            .segments
+            .len()
+    };
 
-    writer
-        .upsert_feeds(std::slice::from_ref(last_feed))
-        .await
-        .unwrap();
+    // One feed against 17: the base is too big to merge, so the feed is a delta.
+    writer.upsert_feeds(&[numbered_feed(1000)]).await.unwrap();
+    assert_eq!(segment_count().await, 2);
+    // The one-feed delta is not much bigger than the next feed, so they merge.
+    writer.upsert_feeds(&[numbered_feed(1001)]).await.unwrap();
+    assert_eq!(segment_count().await, 2);
+    // A batch as big as the base: everything merges.
+    let big_batch: Vec<FeedRecord> = (2000..2000 + base_feed_count).map(numbered_feed).collect();
+    writer.upsert_feeds(&big_batch).await.unwrap();
+    assert_eq!(segment_count().await, 1);
+}
+
+/// Many one-feed updates: segment sizes grow geometrically from newest to oldest, so the
+/// segment count stays logarithmic and each feed is rewritten a few times, not on every merge.
+#[tokio::test]
+async fn many_small_updates_keep_few_segments_and_write_little() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    let base: Vec<FeedRecord> = (0..1000).map(numbered_feed).collect();
+    writer.upsert_feeds(&base).await.unwrap();
+    let base_byte_length = hypercore.info().byte_length;
+
+    let update_count = 300;
+    let mut most_segments = 0;
+    for number in 1000..1000 + update_count {
+        writer.upsert_feeds(&[numbered_feed(number)]).await.unwrap();
+        most_segments = most_segments.max(writer.manifest.segments.len());
+    }
+    let appended_by_updates = hypercore.info().byte_length - base_byte_length;
+
+    assert!(most_segments <= 5, "{most_segments} segments");
+    // Rewriting the whole index every 8 updates would append the base 37 times over.
+    let full_merges_every_8_updates = u64::from(update_count / 8) * base_byte_length;
+    assert!(
+        appended_by_updates * 5 < full_merges_every_8_updates,
+        "{appended_by_updates} bytes appended by updates, base {base_byte_length}"
+    );
     let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
-    assert_eq!(reader.manifest.segments.len(), 1);
     let found = reader
         .find_feeds_matching_all_terms("feed", usize::MAX)
         .await
         .unwrap();
-    assert_eq!(found, feeds);
+    assert_eq!(found.len(), 1000 + update_count as usize);
 }
 
 #[tokio::test]
@@ -361,12 +397,14 @@ async fn max_results_counts_only_current_records() {
             &format!("https://example.com/{id_byte}.xml"),
         )
     };
-    let originals: Vec<FeedRecord> = (0..10).map(|id_byte| shared_feed(id_byte, "")).collect();
+    // Big enough that a batch of 3 is written as a delta, not merged with it.
+    let originals: Vec<FeedRecord> = (0..30).map(|id_byte| shared_feed(id_byte, "")).collect();
     writer.upsert_feeds(&originals).await.unwrap();
     let replacements: Vec<FeedRecord> = (0..3).map(|id_byte| shared_feed(id_byte, "new")).collect();
     writer.upsert_feeds(&replacements).await.unwrap();
 
     let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(reader.manifest.segments.len(), 2);
     let first_page = reader
         .find_feeds_matching_all_terms("shared", 5)
         .await
@@ -378,14 +416,17 @@ async fn max_results_counts_only_current_records() {
         .find_feeds_matching_all_terms("shared", usize::MAX)
         .await
         .unwrap();
-    assert_eq!(feed_ids(&all), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(feed_ids(&all), (0..30).collect::<Vec<_>>());
 }
 
 #[tokio::test]
 async fn reopened_writer_keeps_replacements() {
     let hypercore = memory_hypercore().await;
     let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
-    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    // Enough other feeds that the renamed one is written as a delta, replacing the original.
+    let others = (100..100 + MERGE_SIZE_RATIO as u32).map(numbered_feed);
+    let base: Vec<FeedRecord> = std::iter::once(rust_feed()).chain(others).collect();
+    writer.upsert_feeds(&base).await.unwrap();
     let renamed = FeedRecord {
         title: "Ferris Weekly".to_owned(),
         description: String::new(),
@@ -396,6 +437,7 @@ async fn reopened_writer_keeps_replacements() {
         .upsert_feeds(std::slice::from_ref(&renamed))
         .await
         .unwrap();
+    assert_eq!(writer.manifest.segments.len(), 2);
     drop(writer);
 
     let mut reopened = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();

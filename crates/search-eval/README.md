@@ -137,8 +137,8 @@ terms in every segment together, then the record blocks of its results together:
 round trips at any size. Blocks already fetched are reused, so at 1k feeds, where the whole
 segment is 10 blocks, most queries fetch nothing. An update appends a delta segment for just
 the changed feeds, 4 blocks, so a reader's cached blocks stay valid: after it, the same queries
-fetch nothing new at the median. Not measured here: every 8 updates the writer merges, which
-rewrites the whole index.
+fetch nothing new at the median. Not measured here: later updates merge small segments
+together, which `search-segments` tests separately.
 
 **So far**: segments win. They open in 1 round trip, answer a query in at most 2 at any size,
 and an update costs 4 blocks, with an index 1.4 times the snapshot's. The snapshot only wins

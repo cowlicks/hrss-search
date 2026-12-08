@@ -7,8 +7,8 @@ approaches, and each crate's docs (`cargo doc --open`) describe its own approach
 diagrams.
 
 Every backend implements the traits in `search-core`, so `search-eval` can compare them on the
-same corpus by blocks fetched and round trips per query. When a backend wins, the others are
-deleted.
+same corpus by blocks fetched and round trips per query. Every backend stays until the winner
+has been tested in the hrss app itself; only then are the others deleted.
 
 ## Crates
 
@@ -119,12 +119,12 @@ so it alone says where any key is. An update appends a delta segment for the cha
 - **Lookup cost**: measured: opening is 1 round trip (the manifest), and a query is 2 at most
   (posting blocks, then record blocks), at any size.
 - **Update cost**: measured: a delta segment and a new manifest, 4 blocks for one feed. Readers
-  fetch the new manifest, and their cached blocks stay valid. Every 8 updates the writer merges
-  all segments into one and `clear`s the old ones, rewriting the whole index.
+  fetch the new manifest, and their cached blocks stay valid. Updates also merge the newest,
+  small segments and `clear` them, so sizes grow geometrically, 5 or 6 segments at 50k feeds,
+  and each feed is rewritten about once per level.
 - **Good**: best read latency of the three; an index about the snapshot's size; atomic updates,
   since the manifest is the commit point; simple to build (no rebalancing).
-- **Bad**: a custom format; fetches whole 64 KiB blocks for one posting list or record; merges
-  rewrite everything.
+- **Bad**: a custom format; fetches whole 64 KiB blocks for one posting list or record.
 
 ### Building blocks for any of the above
 
@@ -152,9 +152,9 @@ so it alone says where any key is. An update appends a delta segment for the cha
 | Round trips to open | 1 + blocks / 16: 4 at 10k, 15 at 50k | about 15 per key: 14 at 10k | 1 |
 | Round trips per query, median (max) | 0 | 27 (40) at 10k | 1 (2) at 10k, 2 (2) at 50k |
 | Cost of an update for readers | download everything again | the changed paths | the new manifest, then the delta's blocks as queries need them |
-| Cost of an update for the writer | append everything again | the changed paths: 9 blocks for one feed | a delta: 4 blocks for one feed; everything every 8 updates |
+| Cost of an update for the writer | append everything again | the changed paths: 9 blocks for one feed | a delta: 4 blocks for one feed, plus merges of small segments |
 | Index size, 10k feeds | 2.8 MiB | 23.8 MiB | 4.1 MiB |
-| Code to write | done | done | done; smarter merging next |
+| Code to write | done | done | done |
 | Fuzzy / ranked search | yes, in memory | prefix only | prefix only (FST: fuzzy) |
 | Good up to | a few MB | depends on round-trip latency | large |
 

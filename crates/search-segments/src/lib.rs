@@ -8,7 +8,7 @@ mod writer;
 
 pub use reader::SegmentIndexReader;
 pub use segment::TARGET_BLOCK_SIZE;
-pub use writer::{MAX_LIVE_SEGMENTS, SegmentIndexWriter};
+pub use writer::{MERGE_SIZE_RATIO, SegmentIndexWriter};
 
 /// Errors from reading or writing a segment index.
 #[derive(Debug, thiserror::Error)]

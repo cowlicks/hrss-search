@@ -101,9 +101,31 @@ cleared:
                                                                               0's replaced doc ids
 ```
 
-Once there are [`MAX_LIVE_SEGMENTS`] (8), the next update merges instead: it writes every feed
-as one segment and clears everything before it. [`SegmentIndexWriter::merge_segments`] does the
-same on request. An empty batch writes nothing.
+### Merging
+
+Left alone, segments would pile up, one per update, and each adds blocks to every query. So an
+update also merges: it folds into its new segment the newest segments that are not much bigger
+than what it is writing, and clears them. Walking from the newest segment back, a segment joins
+the merge if it holds at most [`MERGE_SIZE_RATIO`] (8) times the live feeds gathered so far:
+
+```text
+  live feeds per segment, oldest first          update of 1 feed
+  [ 1000 ][ 120 ][ 9 ][ 1 ]                      gathered: 1
+                       ^ 1 <= 8 x 1: merge       gathered: 2
+                  ^ 9 <= 8 x 2: merge            gathered: 11
+           ^ 120 > 8 x 11: stop
+
+  after:  [ 1000 ][ 120 ][ 11 ]
+```
+
+Sizes then grow about 8 times from newest to oldest, like the levels of an LSM tree: 5 or 6
+segments at 50k feeds, so a two-term query's first round stays within 16 blocks. A feed is
+rewritten about once per level as small segments merge into bigger ones, not with the whole
+index. A plain delta is the case where nothing is merged, and a full merge the case where
+everything is: an update as big as the index merges it all.
+
+[`SegmentIndexWriter::merge_segments`] rewrites everything as one segment on request. An empty
+batch writes nothing.
 
 The writer keeps every feed in memory, for validation and merging, and loads them from the
 record blocks when opened on an existing index.
@@ -116,16 +138,18 @@ stay valid. After learning the new length it fetches the new manifest, 1 block, 
 fetches at most the delta's posting block, once. Measured: the same queries after an update
 fetch nothing new at the median.
 
-A merge rewrites the whole index, 19.5 MiB at 50k feeds, and readers fetch blocks afresh after
-it. With merges every 8 updates, that is the dominant write cost.
+Merges are the rest of the write cost. In a test of 300 one-feed updates on 1000 feeds, the
+updates appended 4.7 times the base index; rewriting everything every 8 updates would append 37
+times. After a merge, readers fetch the merged segment's blocks afresh, but only for the small,
+recent segments; the big old ones stay cached.
 
 ## Limitations
 
-- **Merging rewrites everything.** Every [`MAX_LIVE_SEGMENTS`] updates, the whole index is
-  written again. Merging only the deltas together, and the big segment only when the deltas
-  grow large next to it, would make that cost follow the size of the changes.
 - **More segments, more blocks per query.** Each segment adds a posting block per term to a
-  query's first round; past 16 blocks in a round, it takes another round trip.
+  query's first round; past 16 blocks in a round, it takes another round trip. With 5 or 6
+  segments, that happens from 3 or 4 query terms on.
+- **Replaced records in big segments stay** until a merge reaches them. Their live feed count
+  drops, so they merge sooner, but nothing compacts them on a schedule.
 - **The index is bigger than the snapshot's**: it adds postings and sources to the records,
   4.1 MiB against 2.8 at 10k feeds.
 - **Fetching is by whole block.** A query fetches a 64 KiB posting block for one posting list,
