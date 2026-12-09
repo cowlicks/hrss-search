@@ -245,3 +245,95 @@ async fn returns_at_most_max_results() {
         .unwrap();
     assert!(none.is_empty());
 }
+
+#[tokio::test]
+async fn removed_feeds_are_not_found_and_free_their_source_url() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = BeeIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    writer.remove_feeds(&[[1; 32], [99; 32]]).await.unwrap();
+
+    let reader = BeeIndexReader::open(&hypercore).await.unwrap();
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert!(find("rust").await.unwrap().is_empty());
+    assert_eq!(feed_ids(&find("cooking").await.unwrap()), [2]);
+    let rust_source = reader
+        .find_feed_by_source_url("https://example.com/rust.xml")
+        .await
+        .unwrap();
+    assert_eq!(rust_source, None);
+    // A term only the removed feed had loses its key, rather than keeping an empty list.
+    let bee = Hyperbee::from_hypercore(hypercore.clone()).unwrap();
+    assert_eq!(bee.get(b"t/rust").await.unwrap(), None);
+
+    let new_mirror = FeedRecord {
+        feed_id: [3; 32],
+        ..rust_feed()
+    };
+    writer.upsert_feeds(&[new_mirror]).await.unwrap();
+}
+
+#[tokio::test]
+async fn removing_only_unknown_feeds_writes_nothing() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = BeeIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let length = hypercore.info().length;
+    writer.remove_feeds(&[[99; 32]]).await.unwrap();
+    writer.remove_feeds(&[]).await.unwrap();
+    assert_eq!(hypercore.info().length, length);
+}
+
+#[tokio::test]
+async fn finds_feeds_by_id_current_record_only() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = BeeIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    let renamed = FeedRecord {
+        title: "Ferris Weekly".to_owned(),
+        ..rust_feed()
+    };
+    writer
+        .upsert_feeds(std::slice::from_ref(&renamed))
+        .await
+        .unwrap();
+    writer.remove_feeds(&[[2; 32]]).await.unwrap();
+
+    let reader = BeeIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(
+        reader.find_feed_by_id(&[1; 32]).await.unwrap(),
+        Some(renamed)
+    );
+    assert_eq!(reader.find_feed_by_id(&[2; 32]).await.unwrap(), None);
+    assert_eq!(reader.find_feed_by_id(&[99; 32]).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_refreshed_reader_sees_updates() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = BeeIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let mut reader = BeeIndexReader::open(&hypercore).await.unwrap();
+    reader.refresh().await.unwrap();
+
+    writer.upsert_feeds(&[cooking_feed()]).await.unwrap();
+    writer.remove_feeds(&[[1; 32]]).await.unwrap();
+    // Every query reads the core at its current length, so the update shows at once.
+    assert!(
+        reader
+            .find_feeds_matching_all_terms("rust", usize::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    reader.refresh().await.unwrap();
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert_eq!(feed_ids(&find("cooking").await.unwrap()), [2]);
+    assert!(find("rust").await.unwrap().is_empty());
+}

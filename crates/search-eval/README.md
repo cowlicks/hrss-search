@@ -69,7 +69,7 @@ received including protocol overhead, and round trips. [`Measurements`] holds on
   (not          blocks,       per query,                                length (not measured)
   measured)     bytes,        each                                             |
                 round trips                                                    v
-                                                                         [ reopen ]
+                                                                         [ refresh ]
                                                                                |
                                                                                v
                                                                   [ same queries again ]
@@ -80,15 +80,15 @@ received including protocol overhead, and round trips. [`Measurements`] holds on
 | [`Measurements::open`] | opening a reader on a replica that knows the length but holds nothing |
 | [`Measurements::per_query`] | each query, in order |
 | [`Measurements::update_appended_block_count`], [`Measurements::update_appended_byte_length`] | what the writer appended to add one feed |
-| [`Measurements::reopen_after_update`] | opening a reader again after the writer added one feed |
-| [`Measurements::per_query_after_update`] | the same queries on the reopened reader |
+| [`Measurements::refresh_after_update`] | refreshing the reader after the writer added one feed |
+| [`Measurements::per_query_after_update`] | the same queries on the refreshed reader |
 
 Each query asks for [`RESULTS_PER_QUERY`] (20) results, a page, so a backend that fetches each
 result over the network only pays for that many. [`Measurements::per_query_match_count`] records
 how many came back.
 
 The last two rows are what staying current costs. A backend that downloads everything pays in
-the reopen; one that reads lazily pays in the queries after it, as its cached blocks go stale.
+the refresh; one that reads lazily pays in the queries after it, as its cached blocks go stale.
 
 Connecting and learning a new length are left out: they are the same for every backend, and a
 connected reader is told new lengths without asking. The harness fails, rather than reporting
@@ -110,7 +110,7 @@ For the snapshot it does not matter: only the total size does.
 
 100 ms round trips; 20 queries of up to 20 results each; medians, with the maximum in brackets:
 
-| Backend | Feeds | Index | Open | Query | Update appends | Reopen after update | Query after update |
+| Backend | Feeds | Index | Open | Query | Update appends | Refresh after update | Query after update |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | snapshot | 1,000 | 6 blocks, 0.3 MiB | 6 blocks, 2 round trips | 0 | 6 blocks, 284 KiB | 6 blocks, 2 | 0 |
 | bee | 1,000 | 15,430 blocks, 0.8 MiB | 10 blocks, 10 round trips | 34 blocks, 17.5 (34) | 9 blocks, 1 KiB | 1 block, 1 | 0 |

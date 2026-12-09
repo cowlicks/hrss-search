@@ -47,7 +47,7 @@ async fn snapshot_reader_fetches_every_block_once_and_queries_fetch_none() {
     }
     // One more feed is not enough for another data block, so the new snapshot is the same size.
     assert_eq!(
-        measurements.reopen_after_update.blocks_fetched,
+        measurements.refresh_after_update.blocks_fetched,
         measurements.index_block_count
     );
 }
@@ -107,5 +107,5 @@ async fn segments_open_fetches_the_manifest_and_queries_take_a_few_round_trips()
     // A delta segment for one feed: a record block, a posting block, a source block, and the
     // manifest. Its blocks are new; the rest of the index stays valid.
     assert_eq!(measurements.update_appended_block_count, 4);
-    assert_eq!(measurements.reopen_after_update.blocks_fetched, 1);
+    assert_eq!(measurements.refresh_after_update.blocks_fetched, 1);
 }

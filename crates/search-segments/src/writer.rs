@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
 use hypercore::Hypercore;
 use search_core::{FeedId, FeedRecord, SearchIndexWriter, feed_ids_by_normalized_source_url};
@@ -132,50 +135,108 @@ impl SegmentIndexWriter {
         let first_block = self.hypercore.info().length;
         let segment = encode_segment(first_block, &segment_feeds, &segment_feed_ids_by_url)?;
 
-        let mut manifest = Manifest {
-            segments: self.manifest.segments[..first_merged].to_vec(),
+        let mut next = IndexState {
+            manifest: Manifest {
+                segments: self.manifest.segments[..first_merged].to_vec(),
+            },
+            live_feed_counts: self.live_feed_counts[..first_merged].to_vec(),
+            location_by_feed_id: self.location_by_feed_id.clone(),
         };
-        let mut live_feed_counts = self.live_feed_counts[..first_merged].to_vec();
         for feed_id in batch.keys() {
             if let Some(&(position, doc_id)) = self.location_by_feed_id.get(feed_id)
                 && position < first_merged
             {
-                let replaced_doc_ids = &mut manifest.segments[position].replaced_doc_ids;
-                let insert_at = replaced_doc_ids.partition_point(|&replaced| replaced < doc_id);
-                replaced_doc_ids.insert(insert_at, doc_id);
-                live_feed_counts[position] -= 1;
+                next.manifest.segments[position].mark_replaced(doc_id);
+                next.live_feed_counts[position] -= 1;
             }
         }
-        manifest.segments.push(LiveSegment {
+        next.manifest.segments.push(LiveSegment {
             directory: segment.directory,
             replaced_doc_ids: Vec::new(),
         });
-        live_feed_counts.push(segment_feeds.len());
+        next.live_feed_counts.push(segment_feeds.len());
+        for (doc_id, &feed_id) in (0..).zip(segment_feeds.keys()) {
+            next.location_by_feed_id
+                .insert(feed_id, (first_merged, doc_id));
+        }
+        // The merged segments and every manifest since they were written, or, if none were
+        // merged, the previous manifest.
+        let merged_blocks = self
+            .manifest
+            .segments
+            .get(first_merged)
+            .map(|merged| merged.directory.first_block..first_block);
+        let blocks_to_clear = merged_blocks.or_else(|| previous_manifest_block(first_block));
 
-        let encoded_manifest = manifest.encode()?;
-        let mut blocks: Vec<&[u8]> = segment.blocks.iter().map(Vec::as_slice).collect();
+        self.append_and_clear(segment.blocks, next, blocks_to_clear)
+            .await?;
+        self.feeds_by_id = updated_feeds_by_id;
+        Ok(())
+    }
+
+    /// Appends `segment_blocks`, if any, and the manifest of `next`, in one batch, then makes
+    /// `next` the writer's state and clears `blocks_to_clear`. Segments left with no live feeds
+    /// are dropped from the manifest first, and cleared too.
+    async fn append_and_clear(
+        &mut self,
+        segment_blocks: Vec<Vec<u8>>,
+        mut next: IndexState,
+        blocks_to_clear: Option<Range<u64>>,
+    ) -> Result<(), SegmentIndexError> {
+        let mut ranges_to_clear: Vec<Range<u64>> = blocks_to_clear.into_iter().collect();
+        ranges_to_clear.extend(next.drop_empty_segments());
+        let encoded_manifest = next.manifest.encode()?;
+        let mut blocks: Vec<&[u8]> = segment_blocks.iter().map(Vec::as_slice).collect();
         // One batch, so the core never ends without a manifest.
         blocks.push(&encoded_manifest);
         self.hypercore.append_batch(&blocks).await?;
-        if first_block > 0 {
-            // The merged segments and every manifest since they were written, or, if none were
-            // merged, the previous manifest.
-            let first_cleared = self
-                .manifest
-                .segments
-                .get(first_merged)
-                .map_or(first_block - 1, |merged| merged.directory.first_block);
-            self.hypercore.clear(first_cleared, first_block).await?;
-        }
 
-        for (doc_id, &feed_id) in (0..).zip(segment_feeds.keys()) {
-            self.location_by_feed_id
-                .insert(feed_id, (first_merged, doc_id));
+        // The state follows the core before clearing, so a failed clear leaves them matching.
+        self.manifest = next.manifest;
+        self.live_feed_counts = next.live_feed_counts;
+        self.location_by_feed_id = next.location_by_feed_id;
+        for range in ranges_to_clear {
+            self.hypercore.clear(range.start, range.end).await?;
         }
-        self.feeds_by_id = updated_feeds_by_id;
-        self.manifest = manifest;
-        self.live_feed_counts = live_feed_counts;
         Ok(())
+    }
+}
+
+/// The previous manifest, the core's last block before an append at `first_block`, if any.
+fn previous_manifest_block(first_block: u64) -> Option<Range<u64>> {
+    first_block
+        .checked_sub(1)
+        .map(|manifest_block| manifest_block..first_block)
+}
+
+/// The writer's view of the index after an update, built before anything is written.
+#[derive(Debug)]
+struct IndexState {
+    manifest: Manifest,
+    live_feed_counts: Vec<usize>,
+    location_by_feed_id: HashMap<FeedId, (usize, DocId)>,
+}
+
+impl IndexState {
+    /// Drops segments with no live feeds from the manifest, since queries would still fetch
+    /// their blocks. Returns their blocks, to clear. No feed is located in a dropped segment, so
+    /// only the positions of later segments change.
+    fn drop_empty_segments(&mut self) -> Vec<Range<u64>> {
+        let mut dropped_blocks = Vec::new();
+        for position in (0..self.manifest.segments.len()).rev() {
+            if self.live_feed_counts[position] > 0 {
+                continue;
+            }
+            let dropped = self.manifest.segments.remove(position);
+            self.live_feed_counts.remove(position);
+            dropped_blocks.push(dropped.directory.blocks());
+            for (segment_position, _) in self.location_by_feed_id.values_mut() {
+                if *segment_position > position {
+                    *segment_position -= 1;
+                }
+            }
+        }
+        dropped_blocks
     }
 }
 
@@ -202,5 +263,33 @@ impl SearchIndexWriter for SegmentIndexWriter {
         let first_merged = self.first_segment_to_merge(batch.len());
         self.write_segment(&batch, first_merged, updated_feeds_by_id, &feed_ids_by_url)
             .await
+    }
+
+    /// Appends only a manifest, marking the feeds' records replaced: no segment is written.
+    /// Segments left with no live feeds are dropped and cleared; other replaced records stay
+    /// until a merge rewrites their segment.
+    async fn remove_feeds(&mut self, feed_ids: &[FeedId]) -> Result<(), SegmentIndexError> {
+        let mut next = IndexState {
+            manifest: self.manifest.clone(),
+            live_feed_counts: self.live_feed_counts.clone(),
+            location_by_feed_id: self.location_by_feed_id.clone(),
+        };
+        let mut updated_feeds_by_id = self.feeds_by_id.clone();
+        for feed_id in feed_ids {
+            let Some((position, doc_id)) = next.location_by_feed_id.remove(feed_id) else {
+                continue;
+            };
+            next.manifest.segments[position].mark_replaced(doc_id);
+            next.live_feed_counts[position] -= 1;
+            updated_feeds_by_id.remove(feed_id);
+        }
+        if updated_feeds_by_id.len() == self.feeds_by_id.len() {
+            return Ok(());
+        }
+        let first_block = self.hypercore.info().length;
+        self.append_and_clear(Vec::new(), next, previous_manifest_block(first_block))
+            .await?;
+        self.feeds_by_id = updated_feeds_by_id;
+        Ok(())
     }
 }

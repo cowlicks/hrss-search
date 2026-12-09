@@ -52,10 +52,10 @@ pub struct Measurements {
     /// How many feeds each query returned, in order, at most [`RESULTS_PER_QUERY`]. Backends
     /// that fetch each result's record pay for every one.
     pub per_query_match_count: Vec<usize>,
-    /// After the writer adds one feed and the reader has learned the new length: opening a new
+    /// After the writer adds one feed and the reader has learned the new length: refreshing the
     /// reader. Learning the length is left out, since a connected reader is told it.
-    pub reopen_after_update: Cost,
-    /// The same queries again on the reopened reader, in order: what staying current costs a
+    pub refresh_after_update: Cost,
+    /// The same queries again on the refreshed reader, in order: what staying current costs a
     /// backend that reads the index lazily, as cached blocks go stale.
     pub per_query_after_update: Vec<Cost>,
 }
@@ -103,7 +103,7 @@ pub async fn measure_backend<B: Backend>(
             .context("connecting")?;
 
         let start = probe.start();
-        let reader = within_step_timeout("opening", B::open_reader(&reader_core)).await?;
+        let mut reader = within_step_timeout("opening", B::open_reader(&reader_core)).await?;
         let open = probe.cost_since(start);
 
         let (per_query, per_query_match_count) = run_queries(&reader, queries, &probe).await?;
@@ -124,11 +124,11 @@ pub async fn measure_backend<B: Backend>(
             .await
             .context("updating")?;
         let start = probe.start();
-        let updated_reader = within_step_timeout("reopening", B::open_reader(&reader_core)).await?;
-        let reopen_after_update = probe.cost_since(start);
-        let (per_query_after_update, _) = run_queries(&updated_reader, queries, &probe).await?;
+        within_step_timeout("refreshing", async { Ok(reader.refresh().await?) }).await?;
+        let refresh_after_update = probe.cost_since(start);
+        let (per_query_after_update, _) = run_queries(&reader, queries, &probe).await?;
         ensure!(
-            updated_reader
+            reader
                 .find_feed_by_source_url(&added_feed.source_url)
                 .await?
                 .is_some(),
@@ -145,7 +145,7 @@ pub async fn measure_backend<B: Backend>(
             open,
             per_query,
             per_query_match_count,
-            reopen_after_update,
+            refresh_after_update,
             per_query_after_update,
         })
     };

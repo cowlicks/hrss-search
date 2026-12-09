@@ -117,6 +117,11 @@ pub trait SearchIndexWriter {
 
     /// Adds feeds, replacing any already in the index with the same feed id.
     async fn upsert_feeds(&mut self, feeds: &[FeedRecord]) -> Result<(), Self::Error>;
+
+    /// Removes the feeds with these ids, so queries stop finding them and their source URLs are
+    /// free to be claimed again. Ids not in the index are ignored; if none of them are, nothing
+    /// is written.
+    async fn remove_feeds(&mut self, feed_ids: &[FeedId]) -> Result<(), Self::Error>;
 }
 
 /// Queries an index, usually over a sparse replica.
@@ -143,6 +148,15 @@ pub trait SearchIndexReader {
         &self,
         source_url: &str,
     ) -> Result<Option<FeedRecord>, Self::Error>;
+
+    /// The feed with this id, if the index lists it. A submitter's app uses this to see that its
+    /// feed was listed.
+    async fn find_feed_by_id(&self, feed_id: &FeedId) -> Result<Option<FeedRecord>, Self::Error>;
+
+    /// Catches up with the index if the core's length changed since the reader opened or last
+    /// refreshed; does nothing otherwise. Call it when the replica learns a new length. A backend
+    /// that reads the core at its current length on every query has nothing to do.
+    async fn refresh(&mut self) -> Result<(), Self::Error>;
 }
 
 #[cfg(test)]

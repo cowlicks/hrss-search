@@ -31,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
         "| backend | feeds | index blocks | index MiB | open: blocks | open: KiB \
          | open: round trips | query: results | query: blocks | query: round trips \
          | query: max round trips | update: blocks appended | update: KiB appended \
-         | reopen: blocks | reopen: KiB | reopen: round trips \
+         | refresh: blocks | refresh: KiB | refresh: round trips \
          | query after update: blocks | query after update: round trips |"
     );
     println!(
@@ -96,9 +96,9 @@ fn print_row(measurements: &Measurements) {
         query_round_trips.iter().copied().fold(0.0, f64::max),
         measurements.update_appended_block_count,
         kib(measurements.update_appended_byte_length),
-        measurements.reopen_after_update.blocks_fetched,
-        kib(measurements.reopen_after_update.bytes_received),
-        measurements.reopen_after_update.round_trips,
+        measurements.refresh_after_update.blocks_fetched,
+        kib(measurements.refresh_after_update.bytes_received),
+        measurements.refresh_after_update.round_trips,
         median(&blocks_after_update),
         median(&round_trips_after_update),
     );

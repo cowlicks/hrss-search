@@ -81,6 +81,10 @@ fetched are cached, so repeated lookups get cheaper.
 - Matches come in doc id order, the order feeds were first added. There is no ranking.
 - [`find_feed_by_source_url`](search_core::SearchIndexReader::find_feed_by_source_url) is two
   lookups: `s/<url>` for the doc id, then `f/<doc id>`.
+  [`find_feed_by_id`](search_core::SearchIndexReader::find_feed_by_id) is the same through
+  `i/<feed id>`.
+- [`refresh`](search_core::SearchIndexReader::refresh) does nothing: every lookup reads the core
+  at whatever length it knows.
 
 A query costs two rounds of lookups, terms and then records: 17 to 29 round trips at the median,
 up to about 50.
@@ -108,6 +112,10 @@ writing anything, then plans every change in memory and writes each changed key 
 Gathering the posting lists first matters: a batch of 10k feeds changes each common term's
 list thousands of times, but writes it once.
 
+[`remove_feeds`](search_core::SearchIndexWriter::remove_feeds) works the same way, in one batch:
+it takes each feed's doc id out of its terms' posting lists (deleting lists left empty) and
+deletes its `i/`, `f/` and `s/` keys. Doc ids are not reused.
+
 Hyperbee writes every `put` as its own block, and a lone `put`'s block carries the tree nodes
 on the path to its key. In a batch, a block keeps only the nodes no later `put` in the batch
 rewrote, and only the last block keeps the root, so each changed node is written about once:
@@ -125,7 +133,7 @@ the snapshot's 46 blocks and 2.8 MiB. Before the batch, rewriting the path in ev
 ## Staying current
 
 Because a `put` rewrites only the path to its key, a reader that has the old tree cached fetches
-only what changed. After the writer adds a feed, reopening costs 1 block and the same queries
+only what changed. After the writer adds a feed, the first lookup fetches 1 block and the same queries
 fetch nothing new at the median. The snapshot downloads the whole index again: 14 MiB at 50k
 feeds.
 

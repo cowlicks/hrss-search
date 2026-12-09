@@ -76,4 +76,16 @@ impl SearchIndexWriter for SnapshotIndexWriter {
         self.feeds_by_id = updated_feeds_by_id;
         self.append_snapshot().await
     }
+
+    /// Appends a snapshot without the removed feeds, if any were in the index.
+    async fn remove_feeds(&mut self, feed_ids: &[FeedId]) -> Result<(), SnapshotError> {
+        let feed_count = self.feeds_by_id.len();
+        for feed_id in feed_ids {
+            self.feeds_by_id.remove(feed_id);
+        }
+        if self.feeds_by_id.len() == feed_count {
+            return Ok(());
+        }
+        self.append_snapshot().await
+    }
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use hypercore::Hypercore;
 use search_core::{
-    FeedRecord, SearchIndexReader, intersect_sorted_posting_lists, normalize_source_url,
+    FeedId, FeedRecord, SearchIndexReader, intersect_sorted_posting_lists, normalize_source_url,
     normalize_terms,
 };
 
@@ -10,19 +10,21 @@ use crate::{
     SegmentIndexError,
     fetch::get_blocks,
     manifest::{Manifest, read_manifest},
-    segment::{DocId, find_posting_list, find_record, find_source_doc_id},
+    segment::{DocId, find_posting_list, find_record, find_record_by_feed_id, find_source_doc_id},
 };
 
 /// Answers queries by fetching only the blocks that hold the query's keys, from every live
 /// segment at once.
 ///
-/// Reads the segments the manifest listed when the reader was opened. To see newer ones, open a
-/// new reader: the writer clears merged segments, so their blocks may stop being available
-/// from it.
+/// Reads the segments the manifest listed when the reader opened or last refreshed. Call
+/// [`refresh`](SearchIndexReader::refresh) when the core grows: the writer clears merged
+/// segments, so a reader on an old manifest may wait for blocks no peer has any more.
 #[derive(Debug)]
 pub struct SegmentIndexReader {
     hypercore: Hypercore,
     pub(crate) manifest: Manifest,
+    /// The core's length when the manifest was read.
+    manifest_length: u64,
 }
 
 /// A record's place: its segment's position in the manifest, and its doc id there.
@@ -35,9 +37,11 @@ impl SegmentIndexReader {
     /// should read. Blocks not stored locally are waited for, so replication must be driven
     /// meanwhile.
     pub async fn open(hypercore: &Hypercore) -> Result<Self, SegmentIndexError> {
+        let manifest_length = hypercore.info().length;
         Ok(Self {
             manifest: read_manifest(hypercore).await?,
             hypercore: hypercore.clone(),
+            manifest_length,
         })
     }
 
@@ -185,6 +189,56 @@ impl SearchIndexReader for SegmentIndexReader {
             };
             if !self.manifest.segments[position].is_replaced(doc_id) {
                 return Ok(self.get_records(&[(position, doc_id)]).await?.pop());
+            }
+        }
+        Ok(None)
+    }
+
+    /// Fetches the newest manifest if the core's length changed: one block. Blocks already
+    /// fetched from segments that are still live stay cached.
+    async fn refresh(&mut self) -> Result<(), SegmentIndexError> {
+        let length = self.hypercore.info().length;
+        if length != self.manifest_length {
+            self.manifest = read_manifest(&self.hypercore).await?;
+            self.manifest_length = length;
+        }
+        Ok(())
+    }
+
+    /// Fetches the record block that would hold the feed in every segment at once, and returns
+    /// the newest record that is not replaced: one round trip.
+    async fn find_feed_by_id(
+        &self,
+        feed_id: &FeedId,
+    ) -> Result<Option<FeedRecord>, SegmentIndexError> {
+        let record_block_by_segment: Vec<(usize, u64, DocId)> = self
+            .manifest
+            .segments
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(position, segment)| {
+                let (block_index, first_doc_id) =
+                    segment.directory.record_block_for_feed_id(feed_id)?;
+                Some((position, block_index, first_doc_id))
+            })
+            .collect();
+        let record_blocks = get_blocks(
+            &self.hypercore,
+            record_block_by_segment
+                .iter()
+                .map(|&(_, block_index, _)| block_index)
+                .collect(),
+        )
+        .await?;
+        for (position, block_index, first_doc_id) in record_block_by_segment {
+            let Some((doc_id, record)) =
+                find_record_by_feed_id(&record_blocks[&block_index], first_doc_id, feed_id)?
+            else {
+                continue;
+            };
+            if !self.manifest.segments[position].is_replaced(doc_id) {
+                return Ok(Some(record));
             }
         }
         Ok(None)

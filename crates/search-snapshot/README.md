@@ -77,6 +77,8 @@ whole snapshot:
   Two feeds with the same normalized source URL give
   [`FeedValidationError::DuplicateSourceUrl`](search_core::FeedValidationError::DuplicateSourceUrl): this is where the "already mirrored?" rule is enforced.
   Either way nothing is appended and the writer's memory is unchanged.
+- [`remove_feeds`](search_core::SearchIndexWriter::remove_feeds) rewrites the snapshot without
+  the removed feeds, the same way, or writes nothing if none of them were in it.
 
 ## Reading
 
@@ -109,7 +111,9 @@ the shortest:
 ```
 
 Any term with no list means no matches, and a query with no terms matches nothing. Queries are
-answered from memory, with no network at all. To see a newer snapshot, load a new reader.
+answered from memory, with no network at all.
+[`refresh`](search_core::SearchIndexReader::refresh) downloads and indexes the whole snapshot
+again once the core's length changes.
 
 ## Costs
 

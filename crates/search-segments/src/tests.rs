@@ -452,6 +452,115 @@ async fn reopened_writer_keeps_replacements() {
 }
 
 #[tokio::test]
+async fn removed_feeds_are_not_found_and_free_their_source_url() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    let length = hypercore.info().length;
+    writer.remove_feeds(&[[1; 32], [99; 32]]).await.unwrap();
+    assert_eq!(hypercore.info().length, length + 1, "only a manifest");
+
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert!(find("rust").await.unwrap().is_empty());
+    assert_eq!(feed_ids(&find("cooking").await.unwrap()), [2]);
+    let rust_source = reader
+        .find_feed_by_source_url("https://example.com/rust.xml")
+        .await
+        .unwrap();
+    assert_eq!(rust_source, None);
+
+    let new_mirror = FeedRecord {
+        feed_id: [3; 32],
+        ..rust_feed()
+    };
+    writer.upsert_feeds(&[new_mirror]).await.unwrap();
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    let found = reader
+        .find_feed_by_source_url("https://example.com/rust.xml")
+        .await
+        .unwrap();
+    assert_eq!(found.map(|feed| feed.feed_id), Some([3; 32]));
+}
+
+#[tokio::test]
+async fn removing_only_unknown_feeds_writes_nothing() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let length = hypercore.info().length;
+    writer.remove_feeds(&[[99; 32]]).await.unwrap();
+    writer.remove_feeds(&[]).await.unwrap();
+    assert_eq!(hypercore.info().length, length);
+}
+
+#[tokio::test]
+async fn a_segment_left_with_no_live_feeds_is_dropped_and_cleared() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    let base: Vec<FeedRecord> = (0..MERGE_SIZE_RATIO as u32 * 2 + 1)
+        .map(numbered_feed)
+        .collect();
+    writer.upsert_feeds(&base).await.unwrap();
+    writer.upsert_feeds(&[numbered_feed(100)]).await.unwrap();
+    assert_eq!(writer.manifest.segments.len(), 2);
+    let delta_blocks = writer.manifest.segments[1].directory.blocks();
+
+    writer
+        .remove_feeds(&[numbered_feed(100).feed_id])
+        .await
+        .unwrap();
+    assert_eq!(writer.manifest.segments.len(), 1);
+    for block_index in delta_blocks {
+        let block = hypercore
+            .get_with_options(block_index, GetOptions::without_waiting())
+            .await
+            .unwrap();
+        assert!(block.is_none(), "block {block_index} was not cleared");
+    }
+
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(reader.manifest.segments.len(), 1);
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert!(find("unique100").await.unwrap().is_empty());
+    assert_eq!(find("unique3").await.unwrap(), [numbered_feed(3)]);
+
+    // A reopened writer agrees, and builds on it.
+    drop(writer);
+    let mut reopened = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    reopened.upsert_feeds(&[numbered_feed(101)]).await.unwrap();
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert_eq!(find("unique101").await.unwrap(), [numbered_feed(101)]);
+    assert_eq!(find("unique3").await.unwrap(), [numbered_feed(3)]);
+}
+
+#[tokio::test]
+async fn removing_every_feed_leaves_an_index_that_matches_nothing() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    writer.remove_feeds(&[[1; 32], [2; 32]]).await.unwrap();
+    assert!(writer.manifest.segments.is_empty());
+
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert!(
+        reader
+            .find_feeds_matching_all_terms("rust", usize::MAX)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_index_with_no_feeds_matches_nothing() {
     let hypercore = memory_hypercore().await;
     let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
@@ -553,4 +662,107 @@ async fn returns_at_most_max_results() {
         .await
         .unwrap();
     assert!(none.is_empty());
+}
+
+#[tokio::test]
+async fn finds_feeds_by_id_current_record_only() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    let renamed = FeedRecord {
+        title: "Ferris Weekly".to_owned(),
+        ..rust_feed()
+    };
+    writer
+        .upsert_feeds(std::slice::from_ref(&renamed))
+        .await
+        .unwrap();
+    writer.remove_feeds(&[[2; 32]]).await.unwrap();
+
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(
+        reader.find_feed_by_id(&[1; 32]).await.unwrap(),
+        Some(renamed)
+    );
+    assert_eq!(reader.find_feed_by_id(&[2; 32]).await.unwrap(), None);
+    assert_eq!(reader.find_feed_by_id(&[99; 32]).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn finds_every_feed_by_id_across_record_blocks_and_segments() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    let feeds = many_feeds();
+    writer.upsert_feeds(&feeds).await.unwrap();
+    let renamed = FeedRecord {
+        title: "Renamed".to_owned(),
+        ..feeds[100].clone()
+    };
+    writer
+        .upsert_feeds(std::slice::from_ref(&renamed))
+        .await
+        .unwrap();
+
+    let reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    assert_eq!(reader.manifest.segments.len(), 2);
+    assert!(
+        reader.manifest.segments[0]
+            .directory
+            .first_feed_id_per_record_block
+            .len()
+            > 1
+    );
+    for feed in &feeds {
+        let expected = if feed.feed_id == renamed.feed_id {
+            &renamed
+        } else {
+            feed
+        };
+        let found = reader.find_feed_by_id(&feed.feed_id).await.unwrap();
+        assert_eq!(found.as_ref(), Some(expected));
+    }
+    // An id between two stored ones, and one after them all.
+    let mut between = feeds[7].feed_id;
+    between[31] = 0xff;
+    for missing in [[0xfe; 32], between] {
+        assert_eq!(reader.find_feed_by_id(&missing).await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn a_refreshed_reader_sees_updates() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    // A base too big to merge with a one-feed update, so the update below writes a delta and
+    // clears nothing the stale reader needs: a reader on a merged-away segment waits forever
+    // for its cleared blocks (see `TODO.md`).
+    let mut base: Vec<FeedRecord> = (0..MERGE_SIZE_RATIO as u32 * 2 + 1)
+        .map(numbered_feed)
+        .collect();
+    base.push(rust_feed());
+    writer.upsert_feeds(&base).await.unwrap();
+    let mut reader = SegmentIndexReader::open(&hypercore).await.unwrap();
+    reader.refresh().await.unwrap();
+
+    writer.upsert_feeds(&[cooking_feed()]).await.unwrap();
+    writer.remove_feeds(&[[1; 32]]).await.unwrap();
+    assert_eq!(writer.manifest.segments.len(), 2, "a delta, not a merge");
+    // Until refreshed, the reader answers from the index as it was.
+    assert_eq!(
+        feed_ids(
+            &reader
+                .find_feeds_matching_all_terms("rust", usize::MAX)
+                .await
+                .unwrap()
+        ),
+        [1]
+    );
+    reader.refresh().await.unwrap();
+    assert_eq!(reader.manifest.segments.len(), 2);
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert_eq!(feed_ids(&find("cooking").await.unwrap()), [2]);
+    assert!(find("rust").await.unwrap().is_empty());
 }

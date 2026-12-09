@@ -27,6 +27,8 @@ pub(crate) struct SegmentDirectory {
     /// The segment's first block, the first record block.
     pub(crate) first_block: u64,
     pub(crate) first_doc_id_per_record_block: Vec<DocId>,
+    /// Records are in feed id order too, so this says which record block holds a feed id.
+    pub(crate) first_feed_id_per_record_block: Vec<FeedId>,
     pub(crate) first_term_per_posting_block: Vec<String>,
     pub(crate) first_source_url_per_source_block: Vec<String>,
 }
@@ -57,6 +59,20 @@ impl SegmentDirectory {
         let block_index = block_containing(
             &self.first_doc_id_per_record_block,
             &doc_id,
+            self.record_blocks(),
+        )?;
+        let position = block_index - self.first_block;
+        Some((
+            block_index,
+            self.first_doc_id_per_record_block[position as usize],
+        ))
+    }
+
+    /// The record block that would hold the record of `feed_id`, and the first doc id in it.
+    pub(crate) fn record_block_for_feed_id(&self, feed_id: &FeedId) -> Option<(u64, DocId)> {
+        let block_index = block_containing(
+            &self.first_feed_id_per_record_block,
+            feed_id,
             self.record_blocks(),
         )?;
         let position = block_index - self.first_block;
@@ -122,7 +138,7 @@ pub(crate) fn encode_segment(
     for (position, feed) in feeds.values().enumerate() {
         let doc_id = DocId::try_from(position)
             .map_err(|_| EncodingError::overflow("a segment holds at most u32::MAX feeds"))?;
-        records.push_entry(|| doc_id, &feed.to_encoded_bytes()?);
+        records.push_entry(|| (doc_id, feed.feed_id), &feed.to_encoded_bytes()?);
         doc_id_by_feed_id.insert(feed.feed_id, doc_id);
         for term in feed.indexed_terms() {
             doc_ids_by_term.entry(term).or_default().push(doc_id);
@@ -142,11 +158,14 @@ pub(crate) fn encode_segment(
         sources.push_entry(|| normalized_source_url.clone(), &entry);
     }
 
+    let (first_doc_id_per_record_block, first_feed_id_per_record_block) =
+        records.first_keys.into_iter().unzip();
     Ok(EncodedSegment {
         blocks: [records.blocks, postings.blocks, sources.blocks].concat(),
         directory: SegmentDirectory {
             first_block,
-            first_doc_id_per_record_block: records.first_keys,
+            first_doc_id_per_record_block,
+            first_feed_id_per_record_block,
             first_term_per_posting_block: postings.first_keys,
             first_source_url_per_source_block: sources.first_keys,
         },
@@ -271,6 +290,31 @@ pub(crate) fn find_record(
         )));
     }
     Ok(FeedRecord::decode(rest)?.0)
+}
+
+/// The record of `feed_id` in a record block whose first doc id is `first_doc_id`, with its doc
+/// id, if the block holds it.
+pub(crate) fn find_record_by_feed_id(
+    block: &[u8],
+    first_doc_id: DocId,
+    feed_id: &FeedId,
+) -> Result<Option<(DocId, FeedRecord)>, SegmentIndexError> {
+    let mut rest = block;
+    let mut doc_id = first_doc_id;
+    while !rest.is_empty() {
+        let (record, after) = FeedRecord::decode(rest)?;
+        match record.feed_id.cmp(feed_id) {
+            std::cmp::Ordering::Equal => return Ok(Some((doc_id, record))),
+            // Records are in feed id order, so it is not further on.
+            std::cmp::Ordering::Greater => return Ok(None),
+            std::cmp::Ordering::Less => {}
+        }
+        rest = after;
+        doc_id = doc_id
+            .checked_add(1)
+            .ok_or_else(|| SegmentIndexError::Corrupt("doc ids past u32::MAX".to_owned()))?;
+    }
+    Ok(None)
 }
 
 pub(crate) fn decode_record_block(block: &[u8]) -> Result<Vec<FeedRecord>, EncodingError> {

@@ -120,6 +120,45 @@ async fn upsert_replaces_a_feed_with_the_same_id() {
 }
 
 #[tokio::test]
+async fn removed_feeds_are_not_found_and_free_their_source_url() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    writer.remove_feeds(&[[1; 32], [99; 32]]).await.unwrap();
+
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    assert_eq!(reader.feed_count(), 1);
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert!(find("rust").await.unwrap().is_empty());
+    assert_eq!(feed_ids(&find("cooking").await.unwrap()), [2]);
+    let rust_source = reader
+        .find_feed_by_source_url("https://example.com/rust.xml")
+        .await
+        .unwrap();
+    assert_eq!(rust_source, None);
+
+    let new_mirror = FeedRecord {
+        feed_id: [3; 32],
+        ..rust_feed()
+    };
+    writer.upsert_feeds(&[new_mirror]).await.unwrap();
+}
+
+#[tokio::test]
+async fn removing_only_unknown_feeds_writes_nothing() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let length = hypercore.info().length;
+    writer.remove_feeds(&[[99; 32]]).await.unwrap();
+    writer.remove_feeds(&[]).await.unwrap();
+    assert_eq!(hypercore.info().length, length);
+}
+
+#[tokio::test]
 async fn reopened_writer_keeps_existing_feeds() {
     let hypercore = memory_hypercore().await;
     let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
@@ -256,4 +295,57 @@ async fn returns_at_most_max_results() {
         .await
         .unwrap();
     assert!(none.is_empty());
+}
+
+#[tokio::test]
+async fn finds_feeds_by_id_current_record_only() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    let renamed = FeedRecord {
+        title: "Ferris Weekly".to_owned(),
+        ..rust_feed()
+    };
+    writer
+        .upsert_feeds(std::slice::from_ref(&renamed))
+        .await
+        .unwrap();
+    writer.remove_feeds(&[[2; 32]]).await.unwrap();
+
+    let reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    assert_eq!(
+        reader.find_feed_by_id(&[1; 32]).await.unwrap(),
+        Some(renamed)
+    );
+    assert_eq!(reader.find_feed_by_id(&[2; 32]).await.unwrap(), None);
+    assert_eq!(reader.find_feed_by_id(&[99; 32]).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_refreshed_reader_sees_updates() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    let mut reader = SnapshotIndexReader::load(&hypercore).await.unwrap();
+    reader.refresh().await.unwrap();
+
+    writer.upsert_feeds(&[cooking_feed()]).await.unwrap();
+    writer.remove_feeds(&[[1; 32]]).await.unwrap();
+    // Until refreshed, the reader answers from the index as it was.
+    assert_eq!(
+        feed_ids(
+            &reader
+                .find_feeds_matching_all_terms("rust", usize::MAX)
+                .await
+                .unwrap()
+        ),
+        [1]
+    );
+    reader.refresh().await.unwrap();
+    let find = |query: &'static str| reader.find_feeds_matching_all_terms(query, usize::MAX);
+    assert_eq!(feed_ids(&find("cooking").await.unwrap()), [2]);
+    assert!(find("rust").await.unwrap().is_empty());
 }

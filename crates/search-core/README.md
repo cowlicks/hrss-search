@@ -86,13 +86,17 @@ duplicate mirror through, which a curator can fix.
   -------                                      ------
   SearchIndexWriter                            SearchIndexReader
     upsert_feeds(&[FeedRecord])                  find_feeds_matching_all_terms("rust podcast", 20)
-        |                                        find_feed_by_source_url("https://...")
+    remove_feeds(&[FeedId])                      find_feed_by_source_url("https://...")
+        |                                        find_feed_by_id(&feed_id)
+        |                                        refresh()  when the core grows
         v                                               ^
      backend writes to the index core  ---- replication ----+
 ```
 
 - [`SearchIndexWriter::upsert_feeds`] adds feeds and replaces any with the same [`FeedId`]. Only
   the curator writes.
+- [`SearchIndexWriter::remove_feeds`] delists feeds by id, freeing their source URLs. Unknown ids
+  are ignored, and if none are known nothing is written.
 - [`SearchIndexReader::find_feeds_matching_all_terms`] takes raw query text and normalizes it
   itself with [`normalize_terms`], so callers cannot get normalization wrong. A feed matches if
   every query term appears in its title, description or tags: its
@@ -101,6 +105,11 @@ duplicate mirror through, which a curator can fix.
   backend; there is no ranking yet. A query with no terms matches nothing.
 - [`SearchIndexReader::find_feed_by_source_url`] takes a raw URL and compares it after
   [`normalize_source_url`].
+- [`SearchIndexReader::find_feed_by_id`] says whether the index lists a feed, so a submitter's
+  app can tell its feed was listed.
+- [`SearchIndexReader::refresh`] catches up with the index after the replica learns a new length.
+  A long-lived reader calls it then; backends that read the core at its current length on every
+  query have nothing to do.
 
 A writer refuses a batch with an unparseable or shared source URL, with a
 [`FeedValidationError`]; every backend wraps it in its own `Error` type. Errors are

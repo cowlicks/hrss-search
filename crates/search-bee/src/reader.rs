@@ -2,13 +2,15 @@ use futures::{StreamExt, TryStreamExt, future::try_join_all, stream};
 use hyperbee::Hyperbee;
 use hypercore::Hypercore;
 use search_core::{
-    FeedRecord, SearchIndexReader, TERM_NORMALIZER_VERSION, intersect_sorted_posting_lists,
+    FeedId, FeedRecord, SearchIndexReader, TERM_NORMALIZER_VERSION, intersect_sorted_posting_lists,
     normalize_source_url, normalize_terms,
 };
 
 use crate::{
     BeeIndexError,
-    keys::{NORMALIZER_KEY, get_doc_id, get_feed, get_posting_list, get_value, source_key},
+    keys::{
+        NORMALIZER_KEY, doc_id_key, get_doc_id, get_feed, get_posting_list, get_value, source_key,
+    },
 };
 
 /// Most feed records fetched at once for one query's results. Each fetch waits on at most one
@@ -84,6 +86,19 @@ impl SearchIndexReader for BeeIndexReader {
     ) -> Result<Option<FeedRecord>, BeeIndexError> {
         let key = source_key(&normalize_source_url(source_url)?);
         match get_doc_id(&self.bee, &key).await? {
+            Some(doc_id) => Ok(Some(get_feed(&self.bee, doc_id).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Nothing to do: every query reads the core at whatever length it knows.
+    async fn refresh(&mut self) -> Result<(), BeeIndexError> {
+        Ok(())
+    }
+
+    /// Two key lookups: the feed's doc id, then its record.
+    async fn find_feed_by_id(&self, feed_id: &FeedId) -> Result<Option<FeedRecord>, BeeIndexError> {
+        match get_doc_id(&self.bee, &doc_id_key(feed_id)).await? {
             Some(doc_id) => Ok(Some(get_feed(&self.bee, doc_id).await?)),
             None => Ok(None),
         }

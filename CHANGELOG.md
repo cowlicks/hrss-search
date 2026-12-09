@@ -60,6 +60,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `search-bee` writes each update as one Hyperbee batch (`Hyperbee::batch`, local `bee` branch
   `batch`): updates are atomic, and the index is 6.2 MiB at 10k feeds instead of 23.8, since
   each changed tree node is written once rather than in every block.
+* `SearchIndexWriter::remove_feeds` delists feeds and frees their source URLs, in every backend.
+  Segments write only a manifest marking the records replaced, and drop and clear any segment
+  left with no live feeds (after upserts too). Bee removes the feed from its posting lists and
+  deletes its keys in one batch.
+* `SearchIndexReader::find_feed_by_id`. Segments find it in one round trip: the manifest now
+  keeps each record block's first feed id, so its format is `search-segments-v2`.
+* `SearchIndexReader::refresh` catches a long-lived reader up once the core grows: the snapshot
+  reloads, segments fetch the new manifest, bee has nothing to do. The harness measures it in
+  place of opening a new reader ("refresh after update").
+* Segments: a manifest need not directly follow the newest segment, since a removal appends a
+  manifest alone; and the writer updates its state before clearing, so a failed `clear` leaves
+  it matching the core.
 
 ### Removed
 

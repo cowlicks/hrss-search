@@ -21,7 +21,8 @@ The approaches are compared in the workspace README.
   postings   (term, posting list) in term order
   sources    (normalized source URL, doc id) in URL order
   manifest   format, term normalizer, and for each live segment, oldest first:
-             where it starts, the first key of every block in each section,
+             where it starts, the first key of every block in each section
+             (for records, both the first doc id and the first feed id),
              and its replaced doc ids
 ```
 
@@ -78,6 +79,9 @@ The manifest records which term normalizer built the segments;
   segment, one for the record blocks of the first `max_results` matches. Blocks are fetched at
   most 16 at once, so more than 16 blocks in a round take another.
 - Matches come newest segment first, in feed id order within a segment. There is no ranking.
+- [`find_feed_by_id`](search_core::SearchIndexReader::find_feed_by_id) fetches the record block
+  that would hold the feed in every segment at once, since records are in feed id order too,
+  and returns the newest record not replaced: one round trip.
 - [`find_feed_by_source_url`](search_core::SearchIndexReader::find_feed_by_source_url) fetches
   the source block that would hold the URL in every segment, then the record block of the
   newest match not replaced: two round trips.
@@ -100,6 +104,14 @@ cleared:
                                                                               lists 0 and 1;
                                                                               0's replaced doc ids
 ```
+
+### Removing
+
+[`remove_feeds`](search_core::SearchIndexWriter::remove_feeds) writes no segment: every feed's
+record is already in one, so the update is only a new manifest, 1 block, that marks the removed
+feeds' doc ids replaced. A segment left with no live feeds is dropped from the manifest and
+cleared, since queries would still fetch its blocks. Other removed records take space until a
+merge rewrites their segment.
 
 ### Merging
 
@@ -125,7 +137,8 @@ index. A plain delta is the case where nothing is merged, and a full merge the c
 everything is: an update as big as the index merges it all.
 
 [`SegmentIndexWriter::merge_segments`] rewrites everything as one segment on request. An empty
-batch writes nothing.
+batch writes nothing. After an update, a segment with no live feeds left is dropped and cleared,
+as when removing.
 
 The writer keeps every feed in memory, for validation and merging, and loads them from the
 record blocks when opened on an existing index.
@@ -134,8 +147,9 @@ record blocks when opened on an existing index.
 
 An update for one feed appends 4 blocks, about 3 KiB at 50k feeds: the delta's record, posting
 and source blocks, and the manifest. Older segments are untouched, so a reader's cached blocks
-stay valid. After learning the new length it fetches the new manifest, 1 block, and each query
-fetches at most the delta's posting block, once. Measured: the same queries after an update
+stay valid. After learning the new length, a reader's
+[`refresh`](search_core::SearchIndexReader::refresh) fetches the new manifest, 1 block, and each
+query fetches at most the delta's posting block, once. Measured: the same queries after an update
 fetch nothing new at the median.
 
 Merges are the rest of the write cost. In a test of 300 one-feed updates on 1000 feeds, the
@@ -144,6 +158,10 @@ times. After a merge, readers fetch the merged segment's blocks afresh, but only
 recent segments; the big old ones stay cached.
 
 ## Limitations
+
+- **A stale reader can hang.** The writer clears merged segments. A reader still on the manifest
+  from before a merge asks for those blocks, which no peer has any more, and waits forever.
+  Calling `refresh` when the core grows makes this unlikely, not impossible. (In `TODO.md`.)
 
 - **More segments, more blocks per query.** Each segment adds a posting block per term to a
   query's first round; past 16 blocks in a round, it takes another round trip. With 5 or 6
