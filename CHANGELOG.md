@@ -72,6 +72,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Segments: a manifest need not directly follow the newest segment, since a removal appends a
   manifest alone; and the writer updates its state before clearing, so a failed `clear` leaves
   it matching the core.
+* `SearchIndexWriter::upsert_feeds` skips feeds whose record is unchanged, and writes nothing if
+  every one is, in every backend. An app can upsert after each check of a feed without growing
+  the index.
 
 ### Removed
 

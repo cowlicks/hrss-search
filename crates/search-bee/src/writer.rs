@@ -189,6 +189,9 @@ impl SearchIndexWriter for BeeIndexWriter {
                         (doc_id, None)
                     }
                 };
+            if previous_record.as_ref() == Some(*feed) {
+                continue;
+            }
 
             let previous_terms = previous_record
                 .as_ref()

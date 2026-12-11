@@ -245,15 +245,16 @@ impl SearchIndexWriter for SegmentIndexWriter {
 
     /// Appends a segment with the feeds in the batch, merged with the newest segments that are
     /// not much bigger (see [`MERGE_SIZE_RATIO`]), and a manifest marking the batch's older
-    /// records replaced. An empty batch writes nothing.
+    /// records replaced. A batch with nothing new writes nothing.
     ///
     /// Fails without writing anything if any feed's source URL is invalid, or if two feeds would
     /// share a source URL.
     async fn upsert_feeds(&mut self, feeds: &[FeedRecord]) -> Result<(), SegmentIndexError> {
-        let batch: BTreeMap<FeedId, FeedRecord> = feeds
+        let mut batch: BTreeMap<FeedId, FeedRecord> = feeds
             .iter()
             .map(|feed| (feed.feed_id, feed.clone()))
             .collect();
+        batch.retain(|feed_id, feed| self.feeds_by_id.get(feed_id) != Some(feed));
         if batch.is_empty() {
             return Ok(());
         }

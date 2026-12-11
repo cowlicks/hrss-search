@@ -159,6 +159,29 @@ async fn removing_only_unknown_feeds_writes_nothing() {
 }
 
 #[tokio::test]
+async fn upserting_only_unchanged_feeds_writes_nothing() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    let length = hypercore.info().length;
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    assert_eq!(hypercore.info().length, length);
+
+    let renamed_rust_feed = FeedRecord {
+        title: "Renamed".to_owned(),
+        ..rust_feed()
+    };
+    writer
+        .upsert_feeds(&[cooking_feed(), renamed_rust_feed])
+        .await
+        .unwrap();
+    assert!(hypercore.info().length > length);
+}
+
+#[tokio::test]
 async fn reopened_writer_keeps_existing_feeds() {
     let hypercore = memory_hypercore().await;
     let mut writer = SnapshotIndexWriter::open(hypercore.clone()).await.unwrap();
@@ -224,7 +247,11 @@ async fn snapshot_spans_several_blocks_and_the_previous_one_is_cleared() {
         feeds.len()
     );
 
-    writer.upsert_feeds(&[]).await.unwrap();
+    let retitled_feed = FeedRecord {
+        title: "Retitled".to_owned(),
+        ..feeds[0].clone()
+    };
+    writer.upsert_feeds(&[retitled_feed]).await.unwrap();
     let local_only = GetOptions::without_waiting;
     for block_index in 0..first_snapshot_length {
         let block = hypercore

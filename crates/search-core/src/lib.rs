@@ -115,7 +115,8 @@ pub trait SearchIndexWriter {
     /// Error returned by the backend.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Adds feeds, replacing any already in the index with the same feed id.
+    /// Adds feeds, replacing any already in the index with the same feed id. Feeds whose record
+    /// is already in the index unchanged are skipped; if every one is, nothing is written.
     async fn upsert_feeds(&mut self, feeds: &[FeedRecord]) -> Result<(), Self::Error>;
 
     /// Removes the feeds with these ids, so queries stop finding them and their source URLs are

@@ -498,6 +498,29 @@ async fn removing_only_unknown_feeds_writes_nothing() {
 }
 
 #[tokio::test]
+async fn upserting_only_unchanged_feeds_writes_nothing() {
+    let hypercore = memory_hypercore().await;
+    let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();
+    writer
+        .upsert_feeds(&[rust_feed(), cooking_feed()])
+        .await
+        .unwrap();
+    let length = hypercore.info().length;
+    writer.upsert_feeds(&[rust_feed()]).await.unwrap();
+    assert_eq!(hypercore.info().length, length);
+
+    let renamed_rust_feed = FeedRecord {
+        title: "Renamed".to_owned(),
+        ..rust_feed()
+    };
+    writer
+        .upsert_feeds(&[cooking_feed(), renamed_rust_feed])
+        .await
+        .unwrap();
+    assert!(hypercore.info().length > length);
+}
+
+#[tokio::test]
 async fn a_segment_left_with_no_live_feeds_is_dropped_and_cleared() {
     let hypercore = memory_hypercore().await;
     let mut writer = SegmentIndexWriter::open(hypercore.clone()).await.unwrap();

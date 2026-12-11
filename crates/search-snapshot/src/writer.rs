@@ -72,6 +72,9 @@ impl SearchIndexWriter for SnapshotIndexWriter {
         for feed in feeds {
             updated_feeds_by_id.insert(feed.feed_id, feed.clone());
         }
+        if updated_feeds_by_id == self.feeds_by_id {
+            return Ok(());
+        }
         feed_ids_by_normalized_source_url(updated_feeds_by_id.values())?;
         self.feeds_by_id = updated_feeds_by_id;
         self.append_snapshot().await
